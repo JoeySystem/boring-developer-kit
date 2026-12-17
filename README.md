@@ -9,7 +9,7 @@
 **公开源码已同步：控制台 0.3.0、Power V2 固件 20261123.01、SDK 1.1.0 / API 1.1。**
 
 - **下载源码开发包：**[v0.1.0-preview.11](https://github.com/JoeySystem/boring-developer-kit/releases/tag/v0.1.0-preview.11)，含控制台、固件、SDK、四个扩展示例和协议资料。
-- **官方安装包：**[Console 0.3.0（macOS Apple Silicon / Windows x64）](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.0)，已装旧版的电脑会在软件内收到更新；说明见[安装说明](docs/install-console.md)。开发者套件不再附安装包。
+- **官方安装包：**[Mac 版 Console 0.3.3（macOS Apple Silicon）](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.3) · [Windows 版 Console 0.3.5（Windows x64）](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.5)，已装旧版的电脑会在软件内收到更新，但 Windows 上还在 0.3.2、0.3.3 的要下载 0.3.5 手动安装一次，设置和方案保留；说明见[安装说明](docs/install-console.md)。开发者套件不再附安装包。
 - **固件：**公开源码对应[官方签名固件 20261123.01](docs/official-firmware-20261123.01.md)（样机权威包，sample-verified，已上官网更新源 sample 渠道）；[20261012.01](docs/official-firmware-20261012.01.md) 与 [20260916.01](docs/official-firmware-20260916.01.md) 历史维护包保留在原 Release。
 
 社区构建使用独立设置、系统字体和简化设备示意，不附内部品牌模型或演示动画，也不订阅官方自动更新。原创内容采用 **PolyForm Noncommercial 1.0.0**，商业复用需另行授权。
