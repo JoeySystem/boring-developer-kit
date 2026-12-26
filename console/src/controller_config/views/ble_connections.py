@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
-    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QVBoxLayout,
+    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
+from controller_config.views.ui.menu import Menu
 from controller_config.i18n import SKIP_TRANSLATION_PROPERTY, translate_ui_text as tr
 from controller_config.models import AppState
 from controller_config.style import tokens
@@ -224,16 +225,18 @@ class BleConnectionsDialog(Dialog):
         self._render()
 
     def _show_more(self, slot):
-        menu = QMenu(self)
+        menu = Menu(self)
         menu.addAction(tr("备注名称…"), lambda: self._rename(slot))
-        forget = menu.addAction(tr("忘记此电脑…"), lambda: self._forget(slot))
+        forget = menu.add_danger_action(tr("忘记此电脑…"))   # orange, a line above
+        forget.triggered.connect(lambda: self._forget(slot))
         forget.setEnabled(self._writable)
         button = self._rows[slot][4]
         menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
 
     def _ask_alias(self, slot):
         """The "备注名称" question in the shared shell; returns (text, accepted)."""
-        dialog = Dialog(self, "备注名称", width=SMALL, close="none", object_name="bleAliasDialog")
+        # ✕ on the left, 取消 / 保存 on the right as wide as their words (0.3.2 第二轮 第 1 件).
+        dialog = Dialog(self, "备注名称", width=SMALL, object_name="bleAliasDialog")
         dialog.add_text("例如：办公室电脑。仅保存在本机。", secondary=True)
         field = QLineEdit(self._name(slot), objectName="bleAliasField")
         field.setProperty(SKIP_TRANSLATION_PROPERTY, True)

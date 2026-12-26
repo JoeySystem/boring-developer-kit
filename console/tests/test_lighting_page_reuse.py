@@ -51,6 +51,7 @@ def test_same_page_refresh_has_no_detach_hide_or_show(session):
 
 
 def test_cached_editor_handles_write_state_without_recreation(session):
+    """Writing never locks the page (autosave, design decision B) nor rebuilds it."""
     window, vm, _, _, _ = session
     vm.navigate('lighting')
     editor = window._content.findChild(PreferencesEditor)
@@ -58,13 +59,12 @@ def test_cached_editor_handles_write_state_without_recreation(session):
     vm._write_transaction = ConfigTransaction(state=ConfigTransactionState.WRITING)
     vm.changed.emit(vm.model)
     assert window._content.findChild(PreferencesEditor) is editor
-    assert not editor._screen_card.isEnabled()
-    assert not window.findChild(QPushButton, 'savePreferencesToDevice').isEnabled()
+    assert editor._screen_card.isEnabled()
+    assert window.findChild(QPushButton, 'savePreferencesToDevice') is None
     vm._write_transaction = ConfigTransaction(state=ConfigTransactionState.FAILED, message='写入失败')
     vm.changed.emit(vm.model)
     assert window._content.findChild(PreferencesEditor) is editor
     assert editor._screen_card.isEnabled()
-    assert window.findChild(QPushButton, 'savePreferencesToDevice').isEnabled()
     assert editor.values()[2]['brightness'] == 42
 
 

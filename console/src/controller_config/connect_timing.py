@@ -1,4 +1,4 @@
-"""How long each step of a device connection took (SH-005).
+"""How long each step of a device connection took (support case).
 
 Steps are stamped with ``time.monotonic()``, which is process-wide, so the
 connection controller (GUI thread) and the USB/BLE workers (their own

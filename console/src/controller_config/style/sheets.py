@@ -5,8 +5,10 @@ layers (moved here from views/main_window.py in step 3c of the style
 foundation plan, order kept so the cascade is unchanged) + the device
 silhouette rules + the V4 stylesheet from appearance.py.
 
-Edit colours in tokens.py. The old rules below still carry their own sizes;
-they shrink as the old pages are redrawn with the shared components.
+Edit colours, font sizes and corner radii in tokens.py. Rules no widget can
+match and declarations a later rule overrides were removed with the 全界面刻度
+answers; the old rules left still carry their own paddings and
+shrink as the old pages are redrawn with the shared components.
 """
 from __future__ import annotations
 
@@ -30,24 +32,22 @@ QLabel#shellBrand { color: ${LEGACY_SHELL_BRAND_COLOR}; }
 QPushButton:hover { color: ${LEGACY_PUSH_BUTTON_HOVER_COLOR}; }
 QFrame#topBar { border-radius: 0; }
 QFrame#topMetric { background: transparent; border: none; }
-QLabel#eyebrow { font-size: 10px; font-weight: 700; letter-spacing: 1px; }
-QLabel#headerValue { font-size: 14px; font-weight: 800; }
+QLabel#eyebrow { font-size: ${FONT_MICRO}px; font-weight: 600; letter-spacing: 1px; }
+QLabel#headerValue { font-size: ${FONT_ROW_TITLE}px; font-weight: 600; }
 QFrame#modeNormal { border: 1px solid ${LEGACY_MODE_NORMAL_BORDER}; border-radius: 6px; }
 QFrame#modeCodex { border: 1px solid ${LEGACY_MODE_CODEX_BORDER}; border-radius: 6px; }
-QLabel#statusReady, QLabel#promptHelperOnlineState[listenerOnline="true"] { background: transparent; color: ${LEGACY_STATUS_READY_COLOR}; padding: 0 4px; border: none; border-radius: 0; font-weight: 650; }
-QLabel#statusWarn, QLabel#promptHelperOnlineState[listenerOnline="false"] { background: transparent; color: ${LEGACY_STATUS_WARN_COLOR}; padding: 0 4px; border: none; border-radius: 0; font-weight: 650; }
-QLabel#statusError { background: transparent; padding: 0 4px; border: none; border-radius: 0; font-weight: 650; }
+QLabel#statusReady { background: transparent; color: ${LEGACY_STATUS_READY_COLOR}; padding: 0 4px; border: none; border-radius: 0; font-weight: 600; }
+QLabel#statusWarn { background: transparent; color: ${LEGACY_STATUS_WARN_COLOR}; padding: 0 4px; border: none; border-radius: 0; font-weight: 600; }
+QLabel#statusError { background: transparent; padding: 0 4px; border: none; border-radius: 0; font-weight: 600; }
 QFrame#actionTabs { border-radius: 9px; }
 QScrollArea#mappingEditorBody { background: transparent; border: none; }
 QScrollArea#mappingEditorBody QScrollBar:vertical { border: none; }
 QScrollArea#mappingEditorBody QScrollBar::add-line:vertical, QScrollArea#mappingEditorBody QScrollBar::sub-line:vertical { height: 0; }
-QPushButton#profilePill { border: 1px solid ${LEGACY_PROFILE_PILL_BORDER}; padding: 6px 11px; font-size: 10px; font-weight: 750; }
-QPushButton#saveProfileAsButton { padding: 6px 10px; border-radius: 10px; font-size: 10px; }
-QLabel#profilePendingState { font-size: 9px; font-weight: 700; }
-QLabel#inspectorTitle { font-size: 21px; font-weight: 800; }
-QLabel#firmwareMaintenanceTitle { color: ${TEXT_PRIMARY}; font-size: ${FONT_ROW_TITLE}px; font-weight: 700; }
-QLabel#appReleaseSummaryTitle { color: ${LEGACY_APP_RELEASE_SUMMARY_TITLE_COLOR}; font-size: 16px; font-weight: 800; }
-QLabel#appReleaseHighlight { color: ${LEGACY_APP_RELEASE_HIGHLIGHT_COLOR}; font-size: 13px; }
+/* Old card titles were 21 / 800; a card title is 15 / 600 now. */
+QLabel#inspectorTitle { font-size: ${FONT_EMPHASIS}px; font-weight: 600; }
+QLabel#firmwareMaintenanceTitle { color: ${TEXT_PRIMARY}; font-size: ${FONT_ROW_TITLE}px; font-weight: 600; }
+QLabel#appReleaseSummaryTitle { color: ${LEGACY_APP_RELEASE_SUMMARY_TITLE_COLOR}; font-size: ${FONT_SECTION}px; font-weight: 600; }
+QLabel#appReleaseHighlight { color: ${LEGACY_APP_RELEASE_HIGHLIGHT_COLOR}; font-size: ${FONT_BODY}px; }
 QLabel#roleHuman { color: ${LEGACY_ROLE_HUMAN_COLOR}; background: ${LEGACY_ROLE_HUMAN_BACKGROUND}; padding: 8px; border-left: 3px solid ${LEGACY_ROLE_HUMAN_BORDER_LEFT}; }
 QLabel#roleAgent { color: ${LEGACY_ROLE_AGENT_COLOR}; background: ${LEGACY_ROLE_AGENT_BACKGROUND}; padding: 8px; border-left: 3px solid ${LEGACY_ROLE_AGENT_BORDER_LEFT}; }
 QLabel#roleContext { color: ${LEGACY_ROLE_CONTEXT_COLOR}; background: ${LEGACY_ROLE_CONTEXT_BACKGROUND}; padding: 8px; border-left: 3px solid ${LEGACY_ROLE_CONTEXT_BORDER_LEFT}; }
@@ -58,16 +58,18 @@ QFrame#roleHuman QLabel { background: transparent; }
 QFrame#roleAgent QLabel { background: transparent; }
 QFrame#roleContext QLabel { background: transparent; }
 QPushButton#primary, QPushButton[buttonRole="primary"] { padding: 10px 16px; }
-QPushButton#secondary, QPushButton[buttonRole="secondary"] { padding: 9px 14px; font-weight: 650; }
+QPushButton#secondary, QPushButton[buttonRole="secondary"] { padding: 9px 14px; font-weight: 600; }
 QPushButton#secondary:hover, QPushButton[buttonRole="secondary"]:hover { color: ${LEGACY_PUSH_BUTTON_HOVER_COLOR}; }
-QPushButton#promptDirectionCard { color: ${LEGACY_PROMPT_DIRECTION_CARD_COLOR}; }
+/* 脚本与扩展页的按钮一样高：上面几种按钮的上下内边距不同，
+   高是内边距撑出来的；这里去掉上下内边距、定死高（描边 1 px：38 + 2 = 40）。 */
+QWidget#automationPageContents QPushButton { padding-top: 0; padding-bottom: 0;
+    min-height: ${CONTROL_HEIGHT_OUTLINED}px; max-height: ${CONTROL_HEIGHT_OUTLINED}px; }
 QComboBox, QLineEdit, QSpinBox, QTextEdit, QPlainTextEdit, QListWidget { selection-color: ${LEGACY_PUSH_BUTTON_HOVER_COLOR}; min-width: 150px; }
-QMenu { background: ${LEGACY_MENU_BACKGROUND}; }
 QInputDialog QLabel { color: ${LEGACY_INPUT_DIALOG_COLOR}; }
 QInputDialog QLineEdit { background: ${LEGACY_INPUT_DIALOG_BACKGROUND}; color: ${LEGACY_INPUT_DIALOG_COLOR}; }
 QInputDialog QPushButton { background: ${LEGACY_INPUT_DIALOG_BACKGROUND_2}; color: ${LEGACY_INPUT_DIALOG_COLOR}; border-color: ${LEGACY_INPUT_DIALOG_BORDER_COLOR}; }
 QDialog#onboardingDialog { background: transparent; }
-QLabel#lightingLevelValue { font-weight: 750; }
+QLabel#lightingLevelValue { font-weight: 600; }
 QScrollBar:vertical { margin: 0; }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
 
@@ -75,9 +77,7 @@ QFrame#navigationCapsule {
     border-color: ${LEGACY_NAVIGATION_CAPSULE_BORDER_COLOR};
 }
 QLabel#shellEdition { color: ${LEGACY_SHELL_EDITION_COLOR}; }
-QFrame#settingsRow { border-bottom: 1px solid ${LEGACY_SETTINGS_ROW_BORDER_BOTTOM}; }
 QFrame#topMetric { border-left: 1px solid ${LEGACY_TOP_METRIC_BORDER_LEFT}; }
-QLabel#pageTitle,
 QLabel#headerValue,
 QLabel#inspectorTitle { color: ${LEGACY_INPUT_DIALOG_COLOR}; }
 QFrame#modeNormal { background: ${LEGACY_MODE_NORMAL_BACKGROUND}; border-color: ${LEGACY_MODE_NORMAL_BORDER_COLOR}; }
@@ -89,7 +89,7 @@ QLabel#statusError[compactStatus="true"] {
     border: none;
     border-radius: 0;
     padding: 0 4px;
-    font-weight: 650;
+    font-weight: 600;
 }
 QLabel#statusReady[compactStatus="true"] { color: ${LEGACY_STATUS_READY_TRUE_COLOR}; }
 QLabel#statusWarn[compactStatus="true"] { color: ${LEGACY_STATUS_WARN_COLOR}; }
@@ -104,34 +104,23 @@ QLabel#extensionPlatformStatus {
 }
 QLabel#shortcutRecorderHeading {
     color: ${LEGACY_WINDOW_CHROME_TITLE_COLOR};
-    font-size: 10px;
-    font-weight: 700;
+    font-size: ${FONT_MICRO}px;
+    font-weight: 600;
     letter-spacing: 1px;
 }
 QLabel#shortcutRecorderPreview {
     color: ${LEGACY_PUSH_BUTTON_HOVER_COLOR};
-    font-size: 22px;
-    font-weight: 800;
+    font-size: ${FONT_PAGE_TITLE}px;
+    font-weight: 600;
 }
 QLabel#shortcutRecorderMessage {
     color: ${LEGACY_WINDOW_CHROME_TITLE_COLOR};
-    font-size: 11px;
+    font-size: ${FONT_MICRO}px;
 }
 QPushButton#shortcutManualToggle {
     text-align: left;
 }
-QPushButton#secondary,
-QPushButton[buttonRole="secondary"],
-QPushButton#profilePill {
-    color: ${LEGACY_INPUT_DIALOG_COLOR};
-}
-QPushButton#promptDirectionCard {
-    border-color: ${LEGACY_NAVIGATION_CAPSULE_BORDER_COLOR};
-}
 QLabel#lightingLevelValue { color: ${LEGACY_INPUT_DIALOG_COLOR}; }
-QMessageBox {
-    background-color: ${LEGACY_MESSAGE_BOX_BACKGROUND_COLOR};
-}
 QMessageBox QLabel {
     background: transparent;
     color: ${LEGACY_INPUT_DIALOG_COLOR};
@@ -171,51 +160,6 @@ QFrame#topBar {
     border: none;
     border-bottom: 1px solid ${LEGACY_TOP_BAR_BORDER_BOTTOM};
 }
-QFrame#deviceWorkspace {
-    border-radius: 0;
-}
-QLabel#devicePanelName {
-    color: ${LEGACY_DEVICE_PANEL_NAME_COLOR};
-    font-size: 28px;
-    font-weight: 760;
-}
-QLabel#devicePanelKey {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 1px;
-}
-QLabel#devicePanelValue {
-    color: ${LEGACY_DEVICE_PANEL_VALUE_COLOR};
-    font-size: 11px;
-    font-weight: 700;
-}
-QLabel#devicePanelLive {
-    font-size: 10px;
-    font-weight: 750;
-    letter-spacing: 1px;
-}
-QFrame#deviceStatusRow {
-    background: transparent;
-    border: none;
-    border-top: 1px solid ${LEGACY_DEVICE_STATUS_ROW_BORDER_TOP};
-}
-QFrame#deviceContextCard QFrame#topMetric {
-    background: transparent;
-    border: none;
-}
-QFrame#deviceContextCard QPushButton#profilePill {
-    text-align: left;
-}
-QFrame#deviceContextCard QPushButton#saveProfileAsButton {
-    padding: 5px 2px;
-    text-align: left;
-}
-QLabel#deviceStageName {
-    color: ${LEGACY_DEVICE_STAGE_NAME_COLOR};
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 1px;
-}
 QFrame#roleHuman,
 QFrame#roleAgent,
 QFrame#roleContext {
@@ -231,7 +175,7 @@ QFrame#mappingEditorCard QComboBox:focus,
 QFrame#mappingEditorCard QSpinBox:focus {
     border-color: ${ACCENT_FOCUS};
 }
-QPushButton#shortcutRecordButton:focus { border-color: ${ACCENT}; }
+QPushButton#shortcutRecordButton:focus { border-color: ${ACCENT_FOCUS}; }
 QPushButton#shortcutRecordButton[recording="true"] {
     border-color: ${ACCENT_FOCUS};
 }
@@ -255,30 +199,14 @@ QPushButton#openOnboardingGuide:pressed {
     background: ${LEGACY_OPEN_ONBOARDING_GUIDE_PRESSED_BACKGROUND};
     border-color: ${LEGACY_OPEN_ONBOARDING_GUIDE_PRESSED_BORDER_COLOR};
 }
-QPushButton#bleSlotsDisclosure {
-    background: transparent;
-    color: ${LEGACY_BLE_SLOTS_DISCLOSURE_COLOR};
-    border: 1px solid transparent;
-    border-radius: 5px;
-    min-height: 22px;
-    padding: 2px 4px;
-    font-weight: 400;
-}
-QPushButton#bleSlotsDisclosure:hover {
-    background: ${LEGACY_BLE_SLOTS_DISCLOSURE_HOVER_BACKGROUND};
-    color: ${LEGACY_BLE_SLOTS_DISCLOSURE_HOVER_COLOR};
-}
-QPushButton#bleSlotsDisclosure:focus { border-color: ${ACCENT_FOCUS}; }
+QPushButton#openOnboardingGuide:focus { border-color: ${ACCENT_FOCUS}; }
 QPushButton#primary,
 QPushButton[buttonRole="primary"] {
     border-color: ${LEGACY_PRIMARY_BORDER_COLOR};
 }
 QPushButton#secondary,
-QPushButton[buttonRole="secondary"],
-QPushButton#profilePill {
-    background: ${LEGACY_OPEN_ONBOARDING_GUIDE_BACKGROUND};
+QPushButton[buttonRole="secondary"] {
     border-color: ${LEGACY_SECONDARY_BORDER_COLOR};
-    border-radius: 12px;
 }
 QFrame#mappingEditorCard QPushButton[buttonRole],
 QFrame#syncSummaryCard QPushButton {
@@ -286,15 +214,9 @@ QFrame#syncSummaryCard QPushButton {
     padding: 8px 14px;
     border-radius: 20px;
 }
-QFrame#card,
 QFrame#actionTabs {
     background: ${LEGACY_CARD_BACKGROUND};
     border: none;
-}
-QPushButton#configurationModeTab:checked {
-    background: ${LEGACY_CONFIGURATION_MODE_TAB_CHECKED_BACKGROUND};
-    border-color: ${LEGACY_CONFIGURATION_MODE_TAB_CHECKED_BORDER_COLOR};
-    color: ${LEGACY_PUSH_BUTTON_HOVER_COLOR};
 }
 QGroupBox {
     background: ${LEGACY_GROUP_BOX_BACKGROUND};
@@ -345,13 +267,17 @@ QLabel#otherActionPreviewKeys, QLabel#otherActionEmptyTitle { font-weight: 600; 
 QDialog#otherActionDialog QLineEdit { background: ${SURFACE_2}; color: ${TEXT_PRIMARY}; border: 1px solid transparent;
     border-radius: ${RADIUS_CONTROL}px; min-height: ${CONTROL_HEIGHT}px; padding: 0 14px; }
 QDialog#otherActionDialog QLineEdit[invalid="true"] { border: 1px solid ${ACCENT}; }
-QPushButton[boringButton] { min-height: ${CONTROL_HEIGHT}px; max-height: ${CONTROL_HEIGHT}px; min-width: 88px; padding: 0 18px;
+QPushButton[boringButton] { min-height: ${CONTROL_HEIGHT}px; max-height: ${CONTROL_HEIGHT}px;
+    min-width: ${BUTTON_MIN_CONTENT}px; padding: 0 ${BUTTON_PADDING_X}px;
     border-radius: ${RADIUS_CONTROL}px; font-size: ${FONT_BODY}px; }
 QPushButton[boringButtonSize="small"] { min-height: ${CONTROL_HEIGHT_SMALL}px; max-height: ${CONTROL_HEIGHT_SMALL}px;
     min-width: 0; padding: 0 14px; border-radius: ${RADIUS_CONTROL_SMALL}px; }
 QPushButton[boringButton="primary"] { background: ${ACCENT}; color: ${WHITE}; border: none; font-weight: 600; }
 QPushButton[boringButton="primary"]:hover { background: ${ACCENT_HOVER}; }
-QPushButton[boringButton="secondary"] { background: transparent; color: ${TEXT_PRIMARY}; border: 1px solid ${BORDER_STRONG}; }
+QPushButton[boringButton="secondary"] { background: transparent; color: ${TEXT_PRIMARY}; border: 1px solid ${BORDER_STRONG};
+    min-height: ${CONTROL_HEIGHT_OUTLINED}px; max-height: ${CONTROL_HEIGHT_OUTLINED}px; min-width: ${BUTTON_MIN_CONTENT_OUTLINED}px; }
+QPushButton[boringButton="secondary"][boringButtonSize="small"] { min-height: ${CONTROL_HEIGHT_SMALL_OUTLINED}px;
+    max-height: ${CONTROL_HEIGHT_SMALL_OUTLINED}px; min-width: 0; }
 QPushButton[boringButton="secondary"]:hover { background: ${SURFACE_3}; }
 QPushButton[boringButton="text"] { background: transparent; color: ${TEXT_SECONDARY}; border: none; min-width: 0; padding: 0 6px; }
 QPushButton[boringButton="text"]:hover, QPushButton[boringButton="text"]:checked { color: ${TEXT_PRIMARY}; }
@@ -362,22 +288,22 @@ QPushButton[roundArrow="true"] { min-height: ${ROUND_ARROW_SIZE}px; max-height: 
     min-width: ${ROUND_ARROW_SIZE}px; max-width: ${ROUND_ARROW_SIZE}px; padding: 0px; border: none; }
 QPushButton[boringButton]:disabled { background: ${SURFACE_1}; color: ${TEXT_TERTIARY}; border-color: transparent; }
 QPushButton[boringButton]:focus { border: 1px solid ${ACCENT_FOCUS}; }
-QFrame[boringBanner="true"] QLabel#bannerText, QFrame[boringBanner="true"] QLabel#preferencesSyncSummary { background: transparent; color: ${TEXT_PRIMARY};
+QFrame[boringBanner="true"] QLabel#bannerText, QFrame[boringBanner="true"] QLabel#autosaveFailedText { background: transparent; color: ${TEXT_PRIMARY};
     font-size: ${FONT_ROW_TITLE}px; font-weight: 600; }
 QPushButton[bannerButton="true"] { min-height: 34px; max-height: 34px; min-width: 0; padding: 0 14px;
     border-radius: 17px; }
 QPushButton#bannerClose { min-height: 0; max-height: 32px; min-width: 0; max-width: 32px; padding: 0;
     border: none; background: transparent; }
-QFrame#lightingSyncCard QPushButton[bannerButton="true"]:disabled { background: transparent; color: ${TEXT_TERTIARY};
-    border: 1px solid ${BORDER_CONTROL}; }
 QFrame[segmented="true"] { background: ${SURFACE_2}; border: 1px solid ${BORDER_CONTROL}; border-radius: ${RADIUS_SEGMENT}px; }
 QPushButton[segmentOption="true"] { background: transparent; color: ${TEXT_SECONDARY}; border: none;
     border-radius: ${RADIUS_SEGMENT_OPTION}px; min-height: ${SEGMENT_OPTION_HEIGHT}px; min-width: 0; padding: 0 8px; }
 QFrame[segmented="true"][compact="true"] { border-radius: ${RADIUS_SEGMENT_COMPACT}px; }
+/* 高级自定义 脚本导入 / 扩展 lanes: the same track; its old card fill sat on an id rule (-27-03 第三节第 8 条). */
+QFrame#actionTabs[segmented="true"] { background: ${SURFACE_2}; border: 1px solid ${BORDER_CONTROL}; border-radius: ${RADIUS_SEGMENT}px; }
 QFrame[segmented="true"][compact="true"] QPushButton[segmentOption="true"] { min-height: ${SEGMENT_OPTION_HEIGHT_COMPACT}px;
     border-radius: ${RADIUS_SEGMENT_OPTION_COMPACT}px; }
 QPushButton[segmentOption="true"]:hover { background: ${SURFACE_3}; color: ${TEXT_PRIMARY}; border: none; }
-QPushButton[segmentOption="true"]:checked { background: ${TEXT_PRIMARY}; color: ${SURFACE_BASE}; border: none; font-weight: 700; }
+QPushButton[segmentOption="true"]:checked { background: ${TEXT_PRIMARY}; color: ${SURFACE_BASE}; border: none; font-weight: 600; }
 QPushButton[segmentOption="true"]:focus { border: 1px solid ${ACCENT_FOCUS}; }
 QLabel#boringTag { background: transparent; color: ${TEXT_SECONDARY}; font-size: ${FONT_TAG}px; font-weight: 500;
     border: 1px solid ${WALL_TAG_BORDER}; border-radius: ${RADIUS_TAG}px; padding: 0 6px; }
@@ -410,6 +336,29 @@ QMenu[boringMenu="true"]::item { background: transparent; border: none; border-r
 QMenu[boringMenu="true"]::item:selected { background: transparent; }
 QMenu[boringMenu="true"]::separator { background: transparent; height: 1px; margin: ${MENU_PADDING}px 0; }
 QMenu[boringMenu="true"]::right-arrow { image: none; width: 0; }
+QWidget#connectionProgress QPushButton, QWidget#connectionProgress QComboBox {
+    min-height: ${CONTROL_HEIGHT_OUTLINED}px; max-height: ${CONTROL_HEIGHT_OUTLINED}px;
+    border-radius: ${RADIUS_CONTROL}px; padding-top: 0; padding-bottom: 0; }
+QWidget#connectionProgress QPushButton { padding-left: 18px; padding-right: 18px; font-weight: 600; }
+QWidget#connectionProgress QPushButton#openOnboardingGuide, QWidget#connectionProgress QComboBox {
+    background: transparent; color: ${TEXT_PRIMARY}; border: 1px solid ${BORDER_STRONG}; }
+QWidget#connectionProgress QPushButton#openOnboardingGuide:hover, QWidget#connectionProgress QComboBox:hover {
+    background: ${LEGACY_OPEN_ONBOARDING_GUIDE_HOVER_BACKGROUND}; }
+QWidget#connectionProgress QPushButton#openOnboardingGuide:focus { border-color: ${ACCENT_FOCUS}; }
+QWidget#connectionProgress QLabel#connectionRestDetail { background: transparent; color: ${TEXT_SECONDARY};
+    font-size: ${FONT_BODY}px; }
+QWidget#connectionProgress QLabel#firmwareRecoveryGuidance { background: transparent; color: ${TEXT_SECONDARY};
+    font-size: ${FONT_BODY}px; }
+QLabel#firmwareOverviewMessage[found="true"] { color: ${ACCENT}; font-size: ${FONT_BODY}px; font-weight: 600; }
+QSpinBox[dotField="true"] { padding: 0; }
+QSpinBox[dotField="true"]:focus { border-color: ${ACCENT_FOCUS}; }
+/* design decision (A4～A8): a message in a dialog or editor is a rounded block, never loose small text
+   by the buttons. info = the grey block of the 蓝牙连接 dialog; warning = the orange-triangle box. */
+QFrame#noticeBlock { background: ${SURFACE_2}; border: none; border-radius: ${RADIUS_NOTICE}px; }
+QFrame#noticeBlock[tone="warning"] { background: ${NOTICE_WARN_FILL}; }
+QFrame#noticeBlock QLabel { background: transparent; color: ${TEXT_PRIMARY}; font-size: ${FONT_BODY}px; }
+/* design decision (A10、A11): an editor's status at its top, a status shape in front. */
+QWidget#statusLine QLabel { background: transparent; color: ${TEXT_SECONDARY}; font-size: ${FONT_BODY}px; }
 QWidget#promptDiagnostics QLabel { background: transparent; border: none; color: ${TEXT_PRIMARY}; font-size: ${FONT_BODY}px; }
 QWidget#promptDiagnostics QLabel[diagRole="name"] { color: ${TEXT_SECONDARY}; }
 QWidget#promptDiagnostics QLabel[diagRole="note"] { color: ${TEXT_SECONDARY}; font-size: ${FONT_CAPTION}px; }

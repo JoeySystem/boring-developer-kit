@@ -21,13 +21,20 @@ Decisions applied here:
 * No conversation on any light -> no lease (design decision).
 * Slots are remembered per device and per Doubao account.
 * The user can switch Doubao off (minimal settings page, 开发包 d-20261106):
-  remembered in QSettings, default on. Off sends one CLEAR (the lights go
+  remembered in QSettings, default off (: an upgraded or new
+  user who never switched it on keeps all six lights for Codex; a stored
+  "on" stays on). Off sends one CLEAR (the lights go
   back to Codex) and stops reading DoubaoWork until it is switched on again.
 * Claude desktop's local Code sessions are a second app on the same hub
   (design decision, task): ``attach_claude`` registers them
   while the Claude status lights are on (its Hooks opt-in). The hub runs
   while either app is on; switching one off removes only its lights. Claude
   needs no slot memory: its sessions are known only while Console runs.
+* WorkBuddy is a third app on the same hub (design decision, recon
+  WorkBuddy notes): its own switch, default off, the same 启用
+  说明框 as Doubao, on macOS and Windows (support case). Like Claude it needs no
+  slot memory. Any one app switched on keeps the hub running; switching one
+  off removes only its lights.
 """
 from __future__ import annotations
 
@@ -37,6 +44,7 @@ from PySide6.QtCore import QObject, QSettings, Signal
 
 from controller_config import desktop_slot_memory
 from controller_config.desktop_agent_hub import SLOTS, DesktopAgentHub
+from controller_config.protocol.contract import DESKTOP_AGENT_SLOT_KEYS
 from controller_config.claude_desktop_adapter import OPEN_FRONT_ONLY as CLAUDE_FRONT_ONLY
 
 # availability codes (stable; the settings page turns them into copy)
@@ -54,6 +62,25 @@ ACTIVE = "active"
 
 # QSettings key of the user's on/off choice (absent: on).
 ENABLED_KEY = "desktop_agents/doubao_enabled"
+# QSettings key: the user has read what Doubao Link reads and said 开启 once
+#. Asked the first time it is switched on, never again.
+CONSENT_KEY = "desktop_agents/doubao_consented"
+# QSettings key: the zero-based lights (0–5 = 1～6 号灯) the user keeps for
+# Codex; Claude and Doubao share the rest (分灯简版, design decision). Absent: none.
+CODEX_SLOTS_KEY = "desktop_agents/codex_slots"
+# The same two choices for WorkBuddy: on/off, default off, and
+# the 启用 answer in its explanation box.
+WORKBUDDY_ENABLED_KEY = "desktop_agents/workbuddy_enabled"
+WORKBUDDY_CONSENT_KEY = "desktop_agents/workbuddy_consented"
+# At most this many lights go to Codex, so Claude and Doubao keep at least one
+# (design decision; the same rule as the settings tile's LampLayout.MAX_CODEX).
+MAX_CODEX_SLOTS = SLOTS - 1
+
+
+def offer_codex_lights(claude_on: bool, doubao_on: bool, codex_slots, workbuddy_on: bool = False) -> bool:
+    """Say "可以把几颗灯留给 Codex" when two or more desktop apps take lights and
+    none is kept for Codex yet; once one is, the choice speaks for itself."""
+    return sum(map(bool, (claude_on, doubao_on, workbuddy_on))) >= 2 and not frozenset(codex_slots)
 
 
 def cleanup_stale_store_copies(temp_root=None) -> int:
@@ -78,6 +105,18 @@ def _doubao_adapter(parent):
     return DoubaoAdapter.for_platform(parent=parent)
 
 
+def _workbuddy_adapter(parent):
+    from controller_config.workbuddy_adapter import WorkBuddyAdapter
+    return WorkBuddyAdapter.for_platform(parent=parent)
+
+
+def workbuddy_supported_here(platform: str | None = None) -> bool:
+    """WorkBuddy lights run on macOS and Windows (support case): no switch elsewhere."""
+    import sys
+    from controller_config.workbuddy_adapter import SUPPORTED_PLATFORMS
+    return (sys.platform if platform is None else platform) in SUPPORTED_PLATFORMS
+
+
 class DesktopAgentLink(QObject):
     changed = Signal()
     # M23: a light was pressed but Doubao did not end on that conversation;
@@ -85,7 +124,8 @@ class DesktopAgentLink(QObject):
     open_failed = Signal(str)
 
     def __init__(self, gateway, *, adapter_factory=None, settings=None,
-                 clock=time.monotonic, use_timer=True, parent=None):
+                 clock=time.monotonic, use_timer=True, parent=None,
+                 workbuddy_factory=None):
         super().__init__(parent)
         self.hub = DesktopAgentHub(gateway, clock=clock, use_timer=use_timer,
                                    release_when_empty=True, parent=self)
@@ -102,11 +142,17 @@ class DesktopAgentLink(QObject):
         self._claude_bridge = None
         self._claude_on = False
         self._doubao_registered = False
+        self._workbuddy_factory = workbuddy_factory or _workbuddy_adapter
+        self.workbuddy = None  # WorkBuddyAdapter once switched on with a supporting device
+        self._workbuddy_registered = False
         self.hub.changed.connect(self._on_hub_changed)
         self.hub.open_failed.connect(self._on_open_failed)
         self.hub.opened.connect(self._on_opened)
         self.enabled = self._load_enabled()
-        if self.enabled:
+        self.workbuddy_enabled = self._load_flag(WORKBUDDY_ENABLED_KEY)
+        self.codex_slots = self._load_codex_slots()
+        self.hub.set_codex_slots(self.codex_slots)
+        if self.enabled or self.workbuddy_enabled:
             self.hub.enable()
 
     @property
@@ -120,15 +166,20 @@ class DesktopAgentLink(QObject):
     def bind(self, snapshot) -> None:
         self.serial = str(snapshot.identity.get("serial", "")) if snapshot.identity else ""
         self.hub.bind(snapshot)
+        self.hub.set_codex_slots(self.codex_slots)   # the lights kept for Codex, on every connection
         if self.hub.supported and self.enabled:
             self._ensure_adapter()
             self._restore()
+        if self.hub.supported and self.workbuddy_enabled:
+            self._ensure_workbuddy()
         self.changed.emit()
 
     def unbind(self) -> None:
         self.hub.unbind()
         if self.adapter is not None:
             self.adapter.stop()
+        if self.workbuddy is not None:
+            self.workbuddy.stop()
         self.changed.emit()
 
     def connection_changed(self, port_name: str) -> None:
@@ -148,6 +199,8 @@ class DesktopAgentLink(QObject):
             self.adapter.close()
         if self.claude is not None:
             self.claude.close()
+        if self.workbuddy is not None:
+            self.workbuddy.close()
 
     # ---- Claude (second app on the hub) ---------------------------------------
 
@@ -174,13 +227,13 @@ class DesktopAgentLink(QObject):
             self.hub.register(self.claude, self.claude)
             self._sync_hub()
         else:
-            if not self.enabled:
+            if not (self.enabled or self.workbuddy_enabled):
                 self.hub.disable()  # nothing else on: CLEAR, the lights go back to Codex
             self.hub.unregister(self.claude.app_id)
         self.changed.emit()
 
     def _sync_hub(self) -> None:
-        if (self.enabled or self._claude_on) and not self.hub.enabled:
+        if (self.enabled or self._claude_on or self.workbuddy_enabled) and not self.hub.enabled:
             self.hub.enable()
 
     @property
@@ -189,6 +242,41 @@ class DesktopAgentLink(QObject):
                    if key is not None and key[0] == "claude")
 
     # ---- user choices (settings page) ----------------------------------------
+
+    def needs_consent(self) -> bool:
+        """True until the user has agreed once to what switching Doubao on reads."""
+        value = self.settings.value(CONSENT_KEY, False)
+        return not (value is True or str(value).lower() == "true")
+
+    def give_consent(self) -> None:
+        self.settings.setValue(CONSENT_KEY, True)
+
+    def set_codex_slots(self, slots) -> None:
+        """Keep these zero-based lights for Codex, remember it, and apply it now."""
+        slots = frozenset(int(slot) for slot in slots)
+        if not slots <= set(range(SLOTS)) or len(slots) > MAX_CODEX_SLOTS:
+            raise ValueError("留给 Codex 的灯是 0–5 里最多 5 个槽位")
+        if slots == self.codex_slots:
+            return
+        self.codex_slots = slots
+        self.settings.setValue(CODEX_SLOTS_KEY, ",".join(str(slot) for slot in sorted(slots)))
+        self.hub.set_codex_slots(slots)
+        self.changed.emit()
+
+    def _load_codex_slots(self) -> frozenset[int]:
+        raw = self.settings.value(CODEX_SLOTS_KEY, "")
+        parts = raw if isinstance(raw, (list, tuple)) else str(raw or "").split(",")
+        slots = set()
+        for part in parts:
+            try:
+                slot = int(str(part).strip())
+            except ValueError:
+                continue
+            if 0 <= slot < SLOTS:
+                slots.add(slot)
+        if len(slots) > MAX_CODEX_SLOTS:
+            return frozenset()   # a bad saved value: every light back to Claude and Doubao
+        return frozenset(slots)
 
     def set_enabled(self, enabled: bool) -> None:
         """Switch Doubao on or off and remember the choice.
@@ -209,7 +297,7 @@ class DesktopAgentLink(QObject):
                 self._restore()
         else:
             self._save()
-            if not self._claude_on:
+            if not (self._claude_on or self.workbuddy_enabled):
                 self.hub.disable()  # CLEAR now: the lights go back to Codex.
             if self._doubao_registered:
                 # Claude keeps its lights; only Doubao's go.
@@ -218,6 +306,60 @@ class DesktopAgentLink(QObject):
             if self.adapter is not None:
                 self.adapter.stop()
         self.changed.emit()
+
+    # ---- WorkBuddy (third app on the hub, design decision) -------------------------
+
+    def workbuddy_needs_consent(self) -> bool:
+        """True until the user has said 启用 once to what WorkBuddy lights read."""
+        return not self._load_flag(WORKBUDDY_CONSENT_KEY)
+
+    def give_workbuddy_consent(self) -> None:
+        self.settings.setValue(WORKBUDDY_CONSENT_KEY, True)
+
+    def set_workbuddy_enabled(self, enabled: bool) -> None:
+        """Switch WorkBuddy's lights on or off and remember it.
+
+        Off: only WorkBuddy's lights go (one CLEAR when no other app is on)
+        and its database is no longer read.
+        """
+        enabled = bool(enabled)
+        if enabled == self.workbuddy_enabled:
+            return
+        self.workbuddy_enabled = enabled
+        self.settings.setValue(WORKBUDDY_ENABLED_KEY, enabled)
+        if enabled:
+            self._sync_hub()
+            if self.hub.bound and self.hub.supported:
+                self._ensure_workbuddy()
+        else:
+            if not (self.enabled or self._claude_on):
+                self.hub.disable()
+            if self._workbuddy_registered:
+                self._workbuddy_registered = False
+                self.hub.unregister(self.workbuddy.app_id)
+            if self.workbuddy is not None:
+                self.workbuddy.stop()
+        self.changed.emit()
+
+    @property
+    def workbuddy_availability(self) -> str:
+        return self._availability(self.workbuddy_enabled, self.workbuddy)
+
+    @property
+    def workbuddy_light_keys(self) -> tuple[int, ...]:
+        """Device keys whose lights show a WorkBuddy conversation now."""
+        return self._keys_of("workbuddy")
+
+    def _ensure_workbuddy(self) -> None:
+        if self.workbuddy is None:
+            self.workbuddy = self._workbuddy_factory(self)
+            if self.workbuddy is None:
+                return  # not on this system (macOS only for now)
+            self.workbuddy.changed.connect(self.hub.refresh)
+        if not self._workbuddy_registered:
+            self._workbuddy_registered = True
+            self.hub.register(self.workbuddy, self.workbuddy)
+        self.workbuddy.start()
 
     def pin(self, slot: int, conversation_id: str) -> None:
         if self.adapter is None:
@@ -234,8 +376,11 @@ class DesktopAgentLink(QObject):
 
     @property
     def availability(self) -> str:
+        return self._availability(self.enabled, self.adapter)
+
+    def _availability(self, enabled: bool, adapter) -> str:
         hub = self.hub
-        if not self.enabled:
+        if not enabled:
             return DISABLED
         if not hub.bound:
             return UNAVAILABLE_NO_DEVICE
@@ -247,9 +392,9 @@ class DesktopAgentLink(QObject):
             return PAUSED
         if hub.device_wait:
             return DEVICE_BUSY
-        if self.adapter is None or not self.adapter.running:
+        if adapter is None or not adapter.running:
             return APP_NOT_RUNNING
-        if self.adapter.problems():
+        if adapter.problems():
             return SOURCE_BROKEN
         return ACTIVE
 
@@ -272,9 +417,19 @@ class DesktopAgentLink(QObject):
     @property
     def lights_in_use(self) -> int:
         """Lights showing a Doubao conversation right now."""
-        return sum(1 for key in self.hub.allocator.slots
-                   if key is not None and self.adapter is not None
-                   and key[0] == self.adapter.app_id)
+        return len(self.light_keys)
+
+    @property
+    def light_keys(self) -> tuple[int, ...]:
+        """The device keys (1, 2, 4, 5, 6, 7) whose lights show a Doubao conversation now,
+        for the card's "工作中 · 亮着 1 颗灯，共 6 颗" (design decision: one conversation, one light)."""
+        if self.adapter is None:
+            return ()
+        return self._keys_of(self.adapter.app_id)
+
+    def _keys_of(self, app_id: str) -> tuple[int, ...]:
+        return tuple(DESKTOP_AGENT_SLOT_KEYS[index] for index, key in enumerate(self.hub.allocator.slots)
+                     if key is not None and key[0] == app_id)
 
     def stats(self) -> dict:
         """Privacy-safe summary: counts, states and reason codes only."""
@@ -283,12 +438,18 @@ class DesktopAgentLink(QObject):
                 "completion_seq": list(seq), "lease_active": self.hub.lease_active,
                 "transport": self.hub.transport, "pinned": sorted(self.hub.allocator.pins),
                 "queue": len(self.hub.allocator.queue),
-                "app": self.adapter.stats() if self.adapter is not None else None}
+                "app": self.adapter.stats() if self.adapter is not None else None,
+                "workbuddy": {"enabled": self.workbuddy_enabled,
+                              "availability": self.workbuddy_availability,
+                              "app": self.workbuddy.stats() if self.workbuddy is not None else None}}
 
     # ---- internals -----------------------------------------------------------
 
     def _load_enabled(self) -> bool:
-        value = self.settings.value(ENABLED_KEY, True)
+        return self._load_flag(ENABLED_KEY)
+
+    def _load_flag(self, key: str) -> bool:
+        value = self.settings.value(key, False)  # never chosen -> off
         if isinstance(value, str):  # INI/plist backends hand back text
             return value.strip().lower() not in {"false", "0", "no", "off"}
         return bool(value)
@@ -338,7 +499,7 @@ class DesktopAgentLink(QObject):
         self._saved = (key, slots, pins)
 
     def _on_open_failed(self, app_id: str, message: str) -> None:
-        if app_id != "claude":  # the settings page's line is Doubao's
+        if app_id == "doubao":  # the settings page's line is Doubao's
             self.last_open_problem = message
         elif message == CLAUDE_FRONT_ONLY:
             # the designer 11-16: Claude came to the front, which is what the
@@ -349,7 +510,7 @@ class DesktopAgentLink(QObject):
         self.changed.emit()
 
     def _on_opened(self, app_id: str, _conversation_id: str) -> None:
-        if app_id != "claude" and self.last_open_problem:
+        if app_id == "doubao" and self.last_open_problem:
             self.last_open_problem = ""
             self.changed.emit()
 

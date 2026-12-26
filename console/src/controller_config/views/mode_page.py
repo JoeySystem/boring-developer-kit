@@ -34,7 +34,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient, QRegion, QTransform,
 )
@@ -86,6 +86,15 @@ STATUS_X = 672
 STATUS_CAPTION_Y = 166
 JOYSTICK_CENTRE = QPointF(754, 336)
 JOYSTICK_TITLE_Y = 265
+JOYSTICK_RING_R = 19        # the small circle in the middle of the joystick words
+# the left and right words keep this gap to the circle; a name
+# too long for its room first shrinks (12 → 9), then wraps. The left room ends this far right of
+# the device view (a child widget painted over the stage: MODE_DEVICE_BODY × 1.1 wide), the right
+# room is JOYSTICK_RIGHT_W.
+JOYSTICK_SIDE_GAP = 8
+JOYSTICK_DEVICE_CLEAR = 4
+JOYSTICK_RIGHT_W = 110
+JOYSTICK_SIDE_SIZES = (12, 11, 10, 9)
 FIXED_NOTE_Y = 412
 BATTERY_RECT = QRectF(871, 16, 34, 20)
 QUOTA_PAD = 20                       # room left of the rings for the names under them
@@ -99,8 +108,9 @@ def apply_scaled_sheet(widget: QWidget, sheet: str) -> None:
     Restyling a widget costs 10–20 ms, more than a frame while the window is dragged
     (8.3 ms at 120 Hz; design decision, Console窗口尺寸研究 第 3 节). So while the page is
     being dragged to a new size it waits, and goes on once the drag stops
-    (ModeStage._settled).
+    (ModeStage._settled). Border colours are made opaque (style/tokens.solid_borders).
     """
+    sheet = tokens.solid_borders(sheet)
     stage = _stage_of(widget)
     if stage is not None and stage.resizing():
         widget._sheet_pending = sheet
@@ -130,7 +140,8 @@ def _font(pixel_size: float, *, bold: bool = False) -> QFont:
     font = QFont()
     font.setFamilies([name.strip().strip('"') for name in tokens.FONT_FAMILY.split(",")])
     font.setPixelSize(max(1, round(pixel_size)))
-    font.setBold(bold)
+    # "bold" is semibold: 600 is the heaviest weight in the Console.
+    font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Normal)
     return font
 
 
@@ -156,7 +167,7 @@ class StageText:
 @dataclass(frozen=True)
 class StageState:
     connected: bool = False
-    word: str = "NORMAL"
+    word: str = "BORING"
     screens: int = 1
     viewed: int = 0
     active: int | None = None      # the screen the device is using
@@ -294,6 +305,7 @@ class ModeStage(QWidget):
             self.card_host.setVisible(share > 0)
             home = self._card_home
             self.card_host.move(round(home.left() + (1 - share) * 48 * self._scale), round(home.top()))
+        self._hide_covered()
 
     def part_page(self, part: str) -> tuple[QPointF, float]:
         """Centre and radius of the knob or the joystick on the page (unzoomed)."""
@@ -349,6 +361,7 @@ class ModeStage(QWidget):
             self.link_overlay.setGeometry(self.rect())
             self.link_overlay.show()
             self._link_clock.start()
+        self._hide_covered()
         self._show_sweep()
         self._redraw()
 
@@ -408,6 +421,7 @@ class ModeStage(QWidget):
                 layout.addWidget(card)
             card.show()
         self.card_host.setVisible(card is not None)
+        self._hide_covered()
         self._place()
         QTimer.singleShot(0, self, self._place)  # once the card's layout has settled
         self._redraw()
@@ -416,15 +430,35 @@ class ModeStage(QWidget):
         return self._card
 
     def show_overview(self, shown: bool) -> None:
-        """全部方案 over the whole page (10); the page underneath stays as it was."""
+        """全部方案 over the whole page (10).
+
+        It has no fill of its own (design ticket: the dark square showed hard edges
+        on the window's glass), so the parts of the page it covers are hidden while it is
+        open and come back as they were when it closes. The dot floor stays: the
+        backdrop draws it out to the window's edges, as on the Mode page.
+        """
         if shown:
             self.overview.setGeometry(self.rect())
             self.overview.set_scale(self._scale, force=True)
             self.overview.show()
             self.overview.raise_()
+            self._hide_covered()
         else:
             self.overview.hide()
+            self.bar.show()
+            self.card_host.setVisible(self._card is not None)
+            self.link_overlay.setVisible(self._link is not None)
+            self._apply_zoom()     # the device, AI 额度 and the card as the zoom leaves them
         self._redraw()
+
+    def covered_parts(self) -> tuple[QWidget, ...]:
+        """What 全部方案 covers: hidden while it is open."""
+        return (self.device, self.bar, self.card_host, self.quota, self.link_overlay)
+
+    def _hide_covered(self) -> None:
+        if self.overview.isVisible():
+            for part in self.covered_parts():
+                part.hide()
 
     def overview_shown(self) -> bool:
         return self.overview.isVisible()
@@ -817,7 +851,7 @@ class ModeStage(QWidget):
             draw_qpainter(painter, letter, left + x, 0, scale=scale, color=colour)
 
     def _paint_zoom_word(self, painter: QPainter, layout, left: float) -> None:
-        """NORMAL goes out column by column, then KNOB / STICK comes in; the word grows 1.05× (12)."""
+        """The mode word goes out column by column, then KNOB / STICK comes in; the word grows 1.05× (12)."""
         t = self.zoom_timeline()
         camera = self._zoom_frame()[0]
         scale = tokens.MODE_WORD_SCALE
@@ -885,12 +919,10 @@ class ModeStage(QWidget):
         paint.translate((geometry.x() - self._origin.x()) / s, (geometry.y() - self._origin.y()) / s)
         paint.scale(1 / s, 1 / s)
         dark = phase(t, *DARKEN)
-        keep_labels, keep_ticks = self.device.labels_from, self.device.knob_ticks
-        if dark > 0.5:
-            self.device.labels_from = 10 ** 9     # the words on the keys have faded by now
-        self.device.knob_ticks = 1 - dark          # and so have the knob's tick marks
+        keep_ticks = self.device.knob_ticks
+        self.device.knob_ticks = 1 - dark          # the knob's tick marks fade as it darkens
         self.device.render_plain(paint)
-        self.device.labels_from, self.device.knob_ticks = keep_labels, keep_ticks
+        self.device.knob_ticks = keep_ticks
         paint.restore()
         if dark > 0:
             reach = radius * (2.4 if target == "encoder" else 3.6)
@@ -942,7 +974,7 @@ class ModeStage(QWidget):
                        size=11 * unit, colour=tokens.TOP_VIEW_SELECTED if chosen else tokens.TEXT_SECONDARY,
                        align=Qt.AlignmentFlag.AlignCenter)
             shown = tr(value[part])
-            size = 17.0 * unit
+            size = 16.0 * unit   # starts at 16 and shrinks to fit (design decision: 17 → 16)
             while size > 9 * unit and QFontMetricsF(_font(size, bold=True)).horizontalAdvance(shown) > radius * 0.46:
                 size -= 0.5
             self._text(painter, QRectF(x - radius * 0.3, centre.y() - radius * 0.04, radius * 0.6, 26 * unit), shown,
@@ -986,7 +1018,7 @@ class ModeStage(QWidget):
             soft = tokens.MODE_CARD_MUTED if chosen else tokens.TEXT_SECONDARY
             pad = 12 * unit * pop
             self._text(painter, QRectF(rect.left() + pad, rect.top() + 6 * unit, rect.width() - pad * 2, 16 * unit),
-                       names[direction], size=10.5 * unit * pop + 0.01, colour=soft)
+                       names[direction], size=11 * unit * pop + 0.01, colour=soft)
             self._text(painter, QRectF(rect.left() + pad, rect.top() + 24 * unit, rect.width() - pad * 2, 26 * unit),
                        values.get(direction, ""), size=18 * unit * pop + 0.01, colour=ink, bold=True)
             painter.restore()
@@ -994,10 +1026,10 @@ class ModeStage(QWidget):
         painter.save()
         painter.setOpacity(share)
         self._text(painter, QRectF(centre.x() - radius, centre.y() - radius * 0.42, radius * 2, 16 * unit), "按下",
-                   size=10.5 * unit, colour=tokens.TOP_VIEW_SELECTED if chosen else tokens.MODE_CARD_MUTED,
+                   size=11 * unit, colour=tokens.TOP_VIEW_SELECTED if chosen else tokens.MODE_CARD_MUTED,
                    align=Qt.AlignmentFlag.AlignCenter)
         press = tr(values.get("press", ""))
-        size = 17.0 * unit
+        size = 16.0 * unit   # starts at 16 and shrinks to fit (design decision: 17 → 16)
         while size > 8 * unit and QFontMetricsF(_font(size, bold=True)).horizontalAdvance(press) > radius * 1.6:
             size -= 0.5
         self._text(painter, QRectF(centre.x() - radius, centre.y() - radius * 0.12, radius * 2, 26 * unit), press,
@@ -1053,11 +1085,10 @@ class ModeStage(QWidget):
     def paint_backdrop(self, painter: QPainter) -> None:
         """What reaches the window's edges, in page units (views/mode_layers.py): the dot
         floor and the screens either side. Outside a window the stage paints it itself,
-        cut by its own edges. Nothing while 全部方案 covers the page: it has its own floor."""
-        if self.overview_shown():
-            return
+        cut by its own edges. Under 全部方案 only the floor: the screens beside are its cards."""
         self._paint_floor(painter)
-        self._paint_neighbours(painter)
+        if not self.overview_shown():
+            self._paint_neighbours(painter)
 
     def _paint_page_dots(self, painter: QPainter) -> None:
         count = self._state.screens
@@ -1078,12 +1109,16 @@ class ModeStage(QWidget):
                                 2.6 if index == self._state.active else 2.8)
 
     def _text(self, painter: QPainter, rect: QRectF, text: str, *, size: float, colour: str,
-              bold: bool = False, align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter) -> float:
+              bold: bool = False, align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+              wrap: str = "") -> float:
         font = _font(size, bold=bold)
         painter.setFont(font)
         painter.setPen(QColor(colour))
         shown = tr(text)
-        painter.drawText(rect, align, shown)
+        # wrap: "" one line, "word" between words, "anywhere" also inside a word too long for a line.
+        flags = (int(align.value) | int((Qt.TextFlag.TextWrapAnywhere if wrap == "anywhere"
+                                         else Qt.TextFlag.TextWordWrap).value)) if wrap else align
+        painter.drawText(rect, flags, shown)
         return QFontMetricsF(font).horizontalAdvance(shown)
 
     def _paint_knob_words(self, painter: QPainter) -> None:
@@ -1095,10 +1130,10 @@ class ModeStage(QWidget):
                    size=11, colour=tokens.MODE_LABEL_TITLE, align=right)
         for row, y in zip(rows, KNOB_ROW_YS):
             used = self._text(painter, QRectF(KNOB_RIGHT - 200, y - 10, 200, 20), row.value,
-                              size=13.5, colour=tokens.MODE_LABEL_VALUE, bold=True, align=right)
+                              size=13, colour=tokens.MODE_LABEL_VALUE, bold=True, align=right)
             verb_right = KNOB_RIGHT - used - 8
             used_verb = self._text(painter, QRectF(verb_right - 120, y - 10, 120, 20), row.verb,
-                                   size=13.5, colour=tokens.MODE_LABEL_MUTED, align=right)
+                                   size=13, colour=tokens.MODE_LABEL_MUTED, align=right)
             icon_right = verb_right - used_verb - 5
             if row.icon == "●":
                 painter.setPen(Qt.PenStyle.NoPen)
@@ -1117,7 +1152,7 @@ class ModeStage(QWidget):
             self._text(painter, QRectF(STATUS_X + 16, STATUS_CAPTION_Y - 8, 200, 16), text.status_caption,
                        size=11, colour=tokens.MODE_LABEL_TITLE)
             self._text(painter, QRectF(STATUS_X, STATUS_CAPTION_Y + 12, 260, 20), text.status_line,
-                       size=13.5, colour=tokens.MODE_LABEL_VALUE, bold=True)
+                       size=13, colour=tokens.MODE_LABEL_VALUE, bold=True)
         centre = JOYSTICK_CENTRE
         middle = Qt.AlignmentFlag.AlignCenter
         if text.joystick or text.joystick_note:
@@ -1126,27 +1161,34 @@ class ModeStage(QWidget):
         if text.joystick_note:
             title, note = text.joystick_note
             self._text(painter, QRectF(centre.x() - 110, centre.y() - 22, 220, 20), title,
-                       size=13.5, colour=tokens.MODE_LABEL_VALUE, align=middle)
+                       size=13, colour=tokens.MODE_LABEL_VALUE, align=middle)
             self._text(painter, QRectF(centre.x() - 110, centre.y(), 220, 20), note,
-                       size=13.5, colour=tokens.MODE_LABEL_MUTED, align=middle)
+                       size=13, colour=tokens.MODE_LABEL_MUTED, align=middle)
         elif text.joystick:
-            spots = {"up": QPointF(0, -40), "down": QPointF(0, 40), "left": QPointF(-42, 0), "right": QPointF(42, 0)}
-            for direction, offset in spots.items():
+            for direction, offset in {"up": QPointF(0, -40), "down": QPointF(0, 40)}.items():
                 value = text.joystick.get(direction, "")
                 if value:
                     spot = centre + offset
                     self._text(painter, QRectF(spot.x() - 40, spot.y() - 11, 80, 22), value,
-                               size=17 if len(value) == 1 else 12, colour=tokens.MODE_LABEL_VALUE, align=middle)
+                               size=16 if len(value) == 1 else 12, colour=tokens.MODE_LABEL_VALUE, align=middle)
+            for direction, (rect, align) in joystick_side_rects(centre).items():
+                value = text.joystick.get(direction, "")
+                if not value:
+                    continue
+                if len(value) == 1:
+                    self._text(painter, rect, value, size=16, colour=tokens.MODE_LABEL_VALUE, align=align)
+                    continue
+                size, wrap = joystick_side_fit(tr(value), rect.width())
+                self._text(painter, rect, value, size=size, colour=tokens.MODE_LABEL_VALUE, align=align, wrap=wrap)
             painter.setPen(QPen(QColor(tokens.MODE_JOYSTICK_RING), 1))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawEllipse(centre, 19, 19)
+            painter.drawEllipse(centre, JOYSTICK_RING_R, JOYSTICK_RING_R)
             press = text.joystick.get("press", "")
             if press:
-                size = 11.0
-                while size > 7 and QFontMetricsF(_font(size)).horizontalAdvance(tr(press)) > 34:
-                    size -= 0.5
-                self._text(painter, QRectF(centre.x() - 18, centre.y() - 9, 36, 18), press,
-                           size=size, colour=tokens.MODE_LABEL_VALUE, align=middle)
+                # Inside the circle: shrink to 7, then two lines rather than cut letters.
+                size, wrap = fit_words(tr(press), 36, (11, 10, 9, 8, 7))
+                self._text(painter, QRectF(centre.x() - 18, centre.y() - 14, 36, 28), press,
+                           size=size, colour=tokens.MODE_LABEL_VALUE, align=middle, wrap=wrap)
         if text.fixed_note:
             title, note = text.fixed_note
             # A 12 line lock before it, the text's colour, 6 apart (单 design ticket 第 5 处).
@@ -1154,7 +1196,7 @@ class ModeStage(QWidget):
             self._text(painter, QRectF(STATUS_X + 18, FIXED_NOTE_Y - 8, 220, 16), title,
                        size=11, colour=tokens.MODE_LABEL_TITLE)
             self._text(painter, QRectF(STATUS_X, FIXED_NOTE_Y + 12, 280, 20), note,
-                       size=13.5, colour=tokens.MODE_LABEL_VALUE, bold=True)
+                       size=13, colour=tokens.MODE_LABEL_VALUE, bold=True)
 
     def words(self) -> list[str]:
         """Everything written around the device (for tests and accessibility)."""
@@ -1166,6 +1208,38 @@ class ModeStage(QWidget):
                 if pair:
                     found += list(pair)
         return [word for word in found if word]
+
+
+def joystick_side_rects(centre: QPointF) -> dict[str, tuple[QRectF, Qt.AlignmentFlag]]:
+    """Where the joystick's left / right words go: against the circle, a fixed gap from it,
+    each growing away from it."""
+    inner = JOYSTICK_RING_R + JOYSTICK_SIDE_GAP
+    device_right = DEVICE_CENTRE.x() + tokens.MODE_DEVICE_BODY * 1.1 / 2 + JOYSTICK_DEVICE_CLEAR
+    left_w = centre.x() - inner - device_right
+    middle = Qt.AlignmentFlag.AlignVCenter
+    return {
+        "left": (QRectF(device_right, centre.y() - 20, left_w, 40), Qt.AlignmentFlag.AlignRight | middle),
+        "right": (QRectF(centre.x() + inner, centre.y() - 20, JOYSTICK_RIGHT_W, 40),
+                  Qt.AlignmentFlag.AlignLeft | middle),
+    }
+
+
+def fit_words(shown: str, width: float, sizes) -> tuple[int, str]:
+    """(pixel size, wrap) for words in `width`: the largest of `sizes` that fits on one line;
+    else the smallest, wrapped between words ("word"), or inside a word ("anywhere") when
+    one word alone is wider than the line."""
+    for size in sizes:
+        if QFontMetricsF(_font(size)).horizontalAdvance(shown) <= width:
+            return size, ""
+    metrics = QFontMetricsF(_font(sizes[-1]))
+    if any(metrics.horizontalAdvance(word) > width for word in shown.split()):
+        return sizes[-1], "anywhere"
+    return sizes[-1], "word"
+
+
+def joystick_side_fit(shown: str, width: float) -> tuple[int, str]:
+    """(pixel size, wrap) for a left / right joystick word in its room."""
+    return fit_words(shown, width, JOYSTICK_SIDE_SIZES)
 
 
 def paint_lock(painter: QPainter, box: QRectF, colour: str) -> None:
@@ -1199,8 +1273,8 @@ def paint_floor(painter: QPainter, *, bottom: float = BASE_H) -> None:
             weight = 1 - ((x - centre_x) / reach_x) ** 2 - ((min(y, centre_y) - centre_y) / reach_y) ** 2
             if weight > 0:
                 # Faded by alpha, not towards one background colour: the stage lays no floor.
-                dot = QColor(tokens.MODE_FLOOR_DOT)
-                dot.setAlphaF(min(1.0, weight * 1.6))
+                dot = QColor(*tokens.MODE_FLOOR_DOT_LIGHT)
+                dot.setAlphaF(dot.alphaF() * min(1.0, weight * 1.6))
                 painter.setBrush(dot)
                 painter.drawEllipse(QPointF(x, y), size / 2, size / 2)
             x += pitch
@@ -1279,7 +1353,6 @@ class BarState:
     edit_text: str = "这颗键有改动"   # or "状态灯键有改动" for the six status-light keys
     right: str = "synced"
     text: str = ""                 # the right cell's sentence
-    count: int = 0                 # "N 处没保存"
     can_save: bool = False
     dimmed: bool = False           # while writing
     zoomed: bool = False           # the knob / joystick is zoomed: "‹ 回到整台设备" instead of the set (11)
@@ -1410,9 +1483,7 @@ class ModeBottomBar(QFrame):
     ble_clicked = Signal()
     bind_clicked = Signal()
     discard_clicked = Signal()
-    save_clicked = Signal()
     enable_clicked = Signal()
-    pending_clicked = Signal()
     back_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -1484,17 +1555,15 @@ class ModeBottomBar(QFrame):
         self._ble_fold_timer = QTimer(self)
         self._ble_fold_timer.setInterval(16)
         self._ble_fold_timer.timeout.connect(self._ble_fold_frame)
-        self.pending = QPushButton(objectName="modeBarPending")
-        self.pending.clicked.connect(self.pending_clicked)
-        self.save = QPushButton("保存到设备", objectName="modeBarSave")
-        self.save.clicked.connect(self.save_clicked)
+        # No 保存到设备 / "N 处没保存": edits are written by themselves 2 s after the
+        # last one; the top capsule shows the write.
         self.enable = QPushButton("启用到设备", objectName="modeBarEnable")
         self.enable.clicked.connect(self.enable_clicked)
 
         self._rules = [QFrame(self, objectName="modeBarRule") for _ in range(3)]
         self._order = [self.discard, self.edit_icon, self.edit_text, self._rules[2], self.back, self.profile,
                        self._rules[0], self.bind, self.ble, self._rules[1],
-                       self.status, self.status_text, self.steps, self.pending, self.save, self.enable]
+                       self.status, self.status_text, self.steps, self.enable]
         for widget in self._order:
             row.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
         self._apply_scale()
@@ -1530,8 +1599,10 @@ class ModeBottomBar(QFrame):
             widget.setFixedSize(widget.sizeHint())
         for rule in self._rules:
             rule.setFixedSize(1, round(20 * s))
-        self.status.setFixedSize(round(16 * s), round(16 * s))
-        self.edit_icon.setFixedSize(round(16 * s), round(16 * s))
+        # set_side, not setFixedSize: the icon draws at its own side, so a smaller box
+        # cut its right and bottom off (the dashed 没连上设备 circle).
+        self.status.set_side(round(16 * s))
+        self.edit_icon.set_side(round(16 * s))
         self.steps.set_scale(s)
         round_side = px(36)
         apply_scaled_sheet(self, f"""
@@ -1548,26 +1619,19 @@ class ModeBottomBar(QFrame):
             QPushButton#modeBarBack {{ background: {tokens.MODE_BACKGROUND}; border: 1px solid {tokens.MODE_BAR_EDGE};
                 color: {tokens.TEXT_PRIMARY}; font-weight: 600; padding: 0 {px(14)};
                 min-height: {max(1, round(36 * s) - 2)}px; max-height: {max(1, round(36 * s) - 2)}px; }}
-            QLabel#modeProfileName {{ color: {tokens.TEXT_PRIMARY}; font-size: {px(14.5)}; font-weight: 600; }}
+            QLabel#modeProfileName {{ color: {tokens.TEXT_PRIMARY}; font-size: {px(14)}; font-weight: 600; }}
             QLabel#modeProfileName:disabled {{ color: {tokens.TEXT_TERTIARY}; }}
             QPushButton#modeBarDiscard, QPushButton#modeBarBluetooth[round="true"] {{
                 background: {tokens.MODE_BAR_ROUND}; color: {tokens.TEXT_SECONDARY}; border: 0;
-                min-width: {round_side}; max-width: {round_side}; padding: 0; font-size: {px(17)}; }}
+                min-width: {round_side}; max-width: {round_side}; padding: 0; font-size: {px(16)}; }}
             QPushButton#modeBarDiscard:hover, QPushButton#modeBarBluetooth[round="true"]:hover {{
                 background: {tokens.SURFACE_3}; color: {tokens.TEXT_PRIMARY}; }}
             QPushButton#modeBarBluetooth[round="false"], QPushButton#startShortcutBinding,
             QPushButton#modeBarEnable {{ background: {tokens.TEXT_PRIMARY}; color: {tokens.WALL_TEXT_ON_CREAM};
-                border: 0; font-weight: 700; }}
+                border: 0; font-weight: 600; }}
             QPushButton#modeBarBluetooth[round="false"]:hover, QPushButton#startShortcutBinding:hover,
             QPushButton#modeBarEnable:hover {{ background: {tokens.WHITE}; }}
-            QLabel#modeBarBluetoothText {{ color: {tokens.WALL_TEXT_ON_CREAM}; font-size: {px(14)}; font-weight: 700; }}
-            QPushButton#modeBarSave {{ background: {tokens.ACCENT}; color: {tokens.WALL_TEXT_ON_CREAM}; border: 0;
-                font-weight: 700; }}
-            QPushButton#modeBarSave:hover {{ background: {tokens.ACCENT_HOVER}; }}
-            QPushButton#modeBarSave:disabled {{ background: {tokens.SURFACE_ACCENT_DISABLED}; color: {tokens.TEXT_TERTIARY}; }}
-            QPushButton#modeBarPending {{ background: transparent; border: 0; padding: 0 {px(2)};
-                color: {tokens.TEXT_PRIMARY}; font-weight: 600; }}
-            QPushButton#modeBarPending:hover {{ color: {tokens.WHITE}; }}
+            QLabel#modeBarBluetoothText {{ color: {tokens.WALL_TEXT_ON_CREAM}; font-size: {px(14)}; font-weight: 600; }}
             QLabel#modeBarStatus {{ color: {tokens.TEXT_SECONDARY}; font-size: {px(14)}; }}
             QLabel#modeBarEdit {{ color: {tokens.TEXT_PRIMARY}; font-size: {px(14)}; font-weight: 600; }}
             QLabel#modeBarStatus[strong="true"] {{ color: {tokens.TEXT_PRIMARY}; font-weight: 600; }}
@@ -1585,7 +1649,7 @@ class ModeBottomBar(QFrame):
         if state.right not in RIGHT_KINDS:
             raise ValueError(f"Unknown bar cell: {state.right}")
         editing = state.editing_key
-        # Editing: × · 这颗键有改动 | then the save button, or why it cannot save yet.
+        # Editing: × · 这颗键有改动 | then where the write stands.
         self.discard.setVisible(editing)
         self.edit_icon.setVisible(editing)
         self.edit_text.setVisible(editing)
@@ -1617,10 +1681,7 @@ class ModeBottomBar(QFrame):
         self._ble_was_button = state.ble_button and ble_shown
         self._rules[0].setVisible(not editing)
         self._rules[1].setVisible(not editing and not zoomed)
-        shows_save = state.right in {"pending", "failed"}
         icon, text, strong = self._cell(state)
-        if editing and shows_save:
-            icon, text = None, ""   # the save button is the whole right side
         steps = self.steps_view(state)
         self.status.setVisible(icon is not None and steps is None)
         if icon is not None:
@@ -1630,11 +1691,6 @@ class ModeBottomBar(QFrame):
         self.status_text.setVisible(bool(text) and steps is None)
         self.status_text.setProperty("strong", strong)
         self._repolish(self.status_text)
-        self.pending.setVisible(state.count > 0 and state.right in {"pending", "enable"} and not editing)
-        self.pending.setText(f"{tr('{count} 处没保存').format(count=state.count)} ›")
-        self.save.setVisible(shows_save and state.right != "enable")
-        self.save.setText(tr("再试一次") if state.right == "failed" else tr("保存到设备"))
-        self.save.setEnabled(state.can_save)
         self.enable.setVisible(state.right == "enable" and not editing)
         self.enable.setEnabled(state.can_save)
         for widget in (self.profile, self.ble, self.profile_label):
@@ -1774,7 +1830,7 @@ class ModeBottomBar(QFrame):
         return {
             "synced": (("ok", "you"), state.text or "已和设备同步", False),
             "enable": (None, "", False),
-            "pending": (("wait", "you"), "", False),
+            "pending": (("wait", "you"), state.text, False),
             "saved": (("ok", "you"), state.text or "已保存，去目标软件里试试", True),
             "writing": (("busy", "you"), state.text or "正在写入设备，再读回核对…", True),
             "codex": (("off", "you"), state.text or "双击设备上的旋钮，切到 Codex", True),
@@ -1845,7 +1901,7 @@ def card_sheet(s: float) -> str:
     return f"""
         QFrame#mappingEditorCard {{ background: {tokens.MODE_CARD}; border: 0; border-radius: {px(16)}; }}
         QFrame#mappingEditorCard QWidget {{ color: {ink}; font-size: {px(13)}; background: transparent; }}
-        QFrame#mappingEditorCard QLabel#inspectorTitle {{ font-size: {px(15)}; font-weight: 700; }}
+        QFrame#mappingEditorCard QLabel#inspectorTitle {{ font-size: {px(15)}; font-weight: 600; }}
         QFrame#mappingEditorCard QLabel#modeCardCurrent, QFrame#mappingEditorCard QLabel[muted="true"] {{
             color: {muted}; font-size: {px(12)}; }}
         QFrame#mappingEditorCard QPushButton {{ background: transparent; border: 1px solid {tokens.MODE_CARD_EDGE};
@@ -1867,19 +1923,19 @@ def card_sheet(s: float) -> str:
         QFrame#mappingEditorCard QPushButton#modeCardPurpose:disabled {{ color: {tokens.MODE_CARD_DISABLED}; }}
         QFrame#mappingEditorCard QFrame#modeCardPurposes {{ background: {tokens.MODE_CARD_SEGMENT};
             border-radius: {px(10)}; padding: {px(3)}; }}
-        QFrame#mappingEditorCard QLabel#shortcutRecorderPreview {{ font-size: {px(20)}; font-weight: 600; }}
+        QFrame#mappingEditorCard QLabel#shortcutRecorderPreview {{ font-size: {px(18)}; font-weight: 600; }}
         QFrame#mappingEditorCard QScrollBar:vertical {{ width: {px(4)}; background: transparent; }}
         QFrame#mappingEditorCard QScrollBar::handle:vertical {{ background: {tokens.MODE_CARD_EDGE}; border-radius: {px(2)}; }}
         QFrame#mappingEditorCard QScrollBar::add-line, QFrame#mappingEditorCard QScrollBar::sub-line {{ height: 0; }}
         QFrame#mappingEditorCard QWidget#voiceInputSetup {{ background: {well}; border-radius: {px(12)}; }}
-        QFrame#mappingEditorCard QLabel#modeVoiceSummary {{ font-size: {px(16)}; font-weight: 700; }}
+        QFrame#mappingEditorCard QLabel#modeVoiceSummary {{ font-size: {px(16)}; font-weight: 600; }}
         QFrame#mappingEditorCard QPushButton#voiceConnectApp {{ background: {ink}; color: {tokens.MODE_CARD}; border: 0; }}
         QFrame#mappingEditorCard QPushButton#voiceConnectApp:hover {{ background: {tokens.MODE_CARD_INK_HOVER}; }}
         QFrame#mappingEditorCard QPushButton[modeLink="true"] {{ border: 0; background: transparent; padding: 0;
             min-height: {px(18)}; max-height: {px(18)}; color: {muted}; font-size: {px(12)}; font-weight: 500; }}
         QFrame#mappingEditorCard QPushButton[modeLink="true"]:hover {{ color: {ink}; background: transparent; }}
         QFrame#mappingEditorCard QFrame#normalAgentUnread {{ background: {tokens.MODE_CARD_ALERT}; border-radius: {px(12)}; }}
-        QFrame#mappingEditorCard QLabel#normalAgentSharedTitle {{ font-weight: 700; }}
+        QFrame#mappingEditorCard QLabel#normalAgentSharedTitle {{ font-weight: 600; }}
         QFrame#mappingEditorCard QFrame#shortcutRecorder {{ background: {well}; border: 0; border-radius: {px(12)}; }}
         QFrame#mappingEditorCard QLineEdit {{ background: {well}; border: 0; border-radius: {px(10)};
             min-height: {px(34)}; padding: 0 {px(12)}; color: {ink}; selection-background-color: {tokens.ACCENT}; }}
@@ -2176,12 +2232,12 @@ class ModeQuota(QWidget):
                                 12.5, tokens.TEXT_PRIMARY, align=Qt.AlignmentFlag.AlignCenter)
                     if item.reset:
                         self._label(painter, QRectF(spot.x() - 30, spot.y() + 46 + lift, 60, 13), item.reset,
-                                    10.5, tokens.TEXT_TERTIARY, align=Qt.AlignmentFlag.AlignCenter)
+                                    11, tokens.TEXT_TERTIARY, align=Qt.AlignmentFlag.AlignCenter)
                 painter.setOpacity(1.0)
         if self._updated and p > 0.85:
             painter.setOpacity(_phase(p, 0.85, 1.0))
             top = 21 + 122 * len(self._providers) + 1
-            self._label(painter, QRectF(0, top, 160, 13), self._updated, 10.5, tokens.TEXT_TERTIARY)
+            self._label(painter, QRectF(0, top, 160, 13), self._updated, 11, tokens.TEXT_TERTIARY)
             painter.setOpacity(1.0)
         painter.end()
 
@@ -2229,6 +2285,7 @@ class OverviewScreen:
     can_enable: bool = False
     labels: dict = field(default_factory=dict)
     unset: frozenset = frozenset()
+    tags: str = ""              # its device mode, 出厂自带… (profile_labels.screen_tags), translated
 
 
 OVERVIEW_CARD = QSize(204, 315)     # one screen, 960×532 units (10, measured)
@@ -2243,10 +2300,12 @@ class _OverviewCard(QFrame):
 
     clicked = Signal()
 
-    def __init__(self, screen: OverviewScreen | None, parent: QWidget | None = None) -> None:
+    def __init__(self, screen: OverviewScreen | None, parent: QWidget | None = None, *,
+                 entry: tuple[str, str] = ("新建一屏", "空白 · 另存当前 · AI 模板"),
+                 entry_name: str = "modeOverviewNew") -> None:
         super().__init__(parent)
         self.screen = screen
-        self.setObjectName("modeOverviewCard" if screen is not None else "modeOverviewNew")
+        self.setObjectName("modeOverviewCard" if screen is not None else entry_name)
         self.setProperty("active", bool(screen and screen.active))
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2260,10 +2319,11 @@ class _OverviewCard(QFrame):
             plus = QLabel("+", objectName="modeOverviewPlus")
             plus.setAlignment(Qt.AlignmentFlag.AlignCenter)
             box.addWidget(plus)
-            title = QLabel("新建一屏", objectName="modeOverviewName")
+            title = QLabel(entry[0], objectName="modeOverviewName")
             title.setAlignment(Qt.AlignmentFlag.AlignCenter)
             box.addWidget(title)
-            note = QLabel("空白 · 另存当前 · AI 模板", objectName="modeOverviewNote")
+            note = QLabel(entry[1], objectName="modeOverviewNote")
+            note.setWordWrap(True)
             note.setAlignment(Qt.AlignmentFlag.AlignCenter)
             box.addWidget(note)
             box.addStretch(1)
@@ -2271,7 +2331,6 @@ class _OverviewCard(QFrame):
                 label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             return
         self.thumb = ModeDeviceView(self)
-        self.thumb.labels_from = 120
         self.thumb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.thumb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.thumb.set_labels(screen.labels, unset=screen.unset)
@@ -2291,6 +2350,13 @@ class _OverviewCard(QFrame):
             name_row.addWidget(_LockMark(self))
         name_row.addStretch(1)
         box.addLayout(name_row)
+        if screen.tags:
+            tags = QLabel(screen.tags, objectName="modeOverviewTags")
+            tags.setProperty(SKIP_TRANSLATION_PROPERTY, True)   # profile_labels translated it
+            tags.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            tags.setWordWrap(True)
+            tags.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            box.addWidget(tags)
         note = QLabel(screen.note, objectName="modeOverviewNote")
         note.setAlignment(Qt.AlignmentFlag.AlignCenter)
         note.setWordWrap(True)
@@ -2332,11 +2398,16 @@ class _OverviewCard(QFrame):
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
         if event.button() == Qt.MouseButton.LeftButton:
             self._pressed_at = event.globalPosition().toPoint()
+            host = self._host()
+            if host is not None:
+                host.begin_pan(self._pressed_at)
             event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
+        """Dragging the user's own screen reorders them; dragging a card that
+        cannot move (Codex, 新建一屏, or any while reordering is off) moves the row."""
         start = getattr(self, "_pressed_at", None)
         host = self._host()
         if start is None or host is None or not event.buttons() & Qt.MouseButton.LeftButton:
@@ -2345,9 +2416,14 @@ class _OverviewCard(QFrame):
         point = event.globalPosition().toPoint()
         if host.dragging(self):
             host.drag_to(point)
-        elif ((point - start).manhattanLength() >= QApplication.startDragDistance()
-              and host.begin_drag(self, start)):
-            host.drag_to(point)
+        elif host.panning():
+            host.pan_to(point)
+        elif (point - start).manhattanLength() >= QApplication.startDragDistance():
+            if host.begin_drag(self, start):       # one of the user's screens: reorder
+                host.end_pan()
+                host.drag_to(point)
+            else:                                  # cannot move: the row moves instead
+                host.pan_to(point)
         event.accept()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
@@ -2359,8 +2435,13 @@ class _OverviewCard(QFrame):
         event.accept()
         if host is not None and host.dragging(self):
             host.drop()
+        elif host is not None and host.end_pan():
+            pass                                   # it moved the row: not a click
         elif self.rect().contains(event.position().toPoint()):
-            self.clicked.emit()
+            if host is not None and host.card_is_cut(self):
+                host.reveal(self)                  # first bring it in whole
+            else:
+                self.clicked.emit()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
         super().paintEvent(event)
@@ -2368,7 +2449,7 @@ class _OverviewCard(QFrame):
             return
         painter = QPainter(self)   # the 新建一屏 card: a dashed outline
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        pen = QPen(QColor(tokens.MODE_BAR_RULE), 1.2)
+        pen = QPen(QColor(*tokens.OVERVIEW_NEW_EDGE), 1.2)
         pen.setDashPattern([4, 4])
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -2506,9 +2587,16 @@ class ModeOverview(QWidget):
         self.subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.scroll = QScrollArea(self, objectName="modeOverviewScroll")
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        # Never a scroll bar: a row wider than the window moves by dragging the
+        # space between the cards, a swipe or the wheel, or a click on a card cut by the edge.
+        # The bar stays inside as the row's offset.
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setWidgetResizable(False)
+        self.scroll.viewport().installEventFilter(self)   # the wheel and swipes move the row
+        self._pan: tuple[QPoint, int] | None = None       # (where the press was, the offset then)
+        self._panned = False
+        self._glide: QVariantAnimation | None = None
         self.row = QWidget(objectName="modeOverviewRow")
         self._row = QHBoxLayout(self.row)
         self._row.setContentsMargins(0, 0, 0, 0)
@@ -2532,10 +2620,14 @@ class ModeOverview(QWidget):
         self.discard_button.hide()
 
     def set_screens(self, screens: list[OverviewScreen], *, can_add: bool, connected: bool,
-                    dirty: bool = False, can_reorder: bool = True) -> None:
+                    dirty: bool = False, can_reorder: bool = True,
+                    full: tuple[str, str] | None = None) -> None:
+        """`full`: with can_add False, the new-screen card still shows, greyed, with
+        these two lines (title, note) saying why (design decision: 方案已达上限（6 套） /
+        要删掉一个才能新建). No separate Doubao card any more."""
         if self._drag is not None:
             # Rebuilding now would pull the held card out from under the pointer.
-            self._deferred = (screens, can_add, connected, dirty, can_reorder)
+            self._deferred = (screens, can_add, connected, dirty, can_reorder, full)
             return
         self._deferred = None
         self._connected = connected
@@ -2554,8 +2646,10 @@ class ModeOverview(QWidget):
                                           self.menu_requested.emit(key, button))
             self.cards.append(card)
             self._row.addWidget(card)
-        if can_add:
-            new = _OverviewCard(None, self.row)
+        if can_add or full:
+            new = (_OverviewCard(None, self.row) if can_add
+                   else _OverviewCard(None, self.row, entry=full))
+            new.setEnabled(can_add)
             new.clicked.connect(lambda card=new: self.new_requested.emit(card))
             self.cards.append(new)
             self._row.addWidget(new)
@@ -2585,18 +2679,21 @@ class ModeOverview(QWidget):
         self._bar_row.setSpacing(round(10 * s))
         self.rule.setFixedSize(1, round(20 * s))
         apply_scaled_sheet(self, f"""
-            QLabel#modeOverviewTitle {{ color: {tokens.TEXT_PRIMARY}; font-size: {px(19)}; font-weight: 700; }}
+            QLabel#modeOverviewTitle {{ color: {tokens.TEXT_PRIMARY}; font-size: {px(18)}; font-weight: 600; }}
             QLabel#modeOverviewSubtitle {{ color: {tokens.TEXT_SECONDARY}; font-size: {px(13)}; }}
             QScrollArea#modeOverviewScroll, QWidget#modeOverviewRow {{ background: transparent; border: 0; }}
             QFrame#modeOverviewCard {{ background: {tokens.MODE_BAR_FILL}; border: 1px solid {tokens.MODE_BAR_EDGE};
                 border-radius: {px(18)}; }}
             QFrame#modeOverviewCard[active="true"] {{ border: {px(1.5)} solid {tokens.MODE_PAGE_RING}; }}
-            QFrame#modeOverviewNew {{ background: transparent; border: 0; }}
+            QFrame#modeOverviewNew, QFrame#modeOverviewDoubao {{ background: transparent; border: 0; }}
+            QFrame#modeOverviewDoubao QLabel:disabled, QFrame#modeOverviewNew QLabel:disabled {{
+                color: {tokens.TEXT_TERTIARY}; }}
+            QLabel#modeOverviewTags {{ color: {tokens.TEXT_TERTIARY}; font-size: {px(11)}; }}
             QLabel#modeOverviewName {{ color: {tokens.TEXT_PRIMARY}; font-size: {px(16)}; font-weight: 600; }}
-            QLabel#modeOverviewNote {{ color: {tokens.TEXT_SECONDARY}; font-size: {px(12.5)}; }}
-            QLabel#modeOverviewPlus {{ color: {tokens.TEXT_SECONDARY}; font-size: {px(28)}; font-weight: 300; }}
+            QLabel#modeOverviewNote {{ color: {tokens.TEXT_SECONDARY}; font-size: {px(12)}; }}
+            QLabel#modeOverviewPlus {{ color: {tokens.TEXT_SECONDARY}; font-size: {px(28)}; font-weight: 400; }}
             QPushButton#modeOverviewEnable, QPushButton#modeOverviewDone {{ background: {tokens.TEXT_PRIMARY};
-                color: {tokens.WALL_TEXT_ON_CREAM}; border: 0; font-weight: 700; font-size: {px(13.5)};
+                color: {tokens.WALL_TEXT_ON_CREAM}; border: 0; font-weight: 600; font-size: {px(13)};
                 min-height: {px(30)}; max-height: {px(30)}; border-radius: {max(1, round(15 * s) - 1)}px;
                 padding: 0 {px(14)}; }}
             QPushButton#modeOverviewEnable:hover, QPushButton#modeOverviewDone:hover {{ background: {tokens.WHITE}; }}
@@ -2811,7 +2908,7 @@ class ModeOverview(QWidget):
             self.order_changed.emit([card.screen.key for card in order])
         if self._deferred is not None:
             self.set_screens(self._deferred[0], can_add=self._deferred[1], connected=self._deferred[2],
-                             dirty=self._deferred[3], can_reorder=self._deferred[4])
+                             dirty=self._deferred[3], can_reorder=self._deferred[4], full=self._deferred[5])
 
     def _cancel_drag(self) -> None:
         drag = self._drag
@@ -2848,17 +2945,129 @@ class ModeOverview(QWidget):
         self._place()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor(tokens.MODE_BACKGROUND))
+        # No fill: the window's own background shows, as on every page.
+        # In a window the backdrop draws the dot floor out to its edges; alone, it is drawn here.
         stage = self.parentWidget()
-        if self._connected and isinstance(stage, ModeStage):
+        if self._connected and isinstance(stage, ModeStage) and not stage._backdrop_shown():
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             origin = stage.to_widget(QPointF(0, 0))
             painter.translate(origin)
             painter.scale(stage.scale(), stage.scale())
             floor, bottom = stage.floor_picture()   # drawn once, not every frame (design decision)
             painter.drawPixmap(QRectF(0, 0, BASE_W, bottom), floor, QRectF(floor.rect()))
-        painter.end()
+            painter.end()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
         event.accept()   # clicks between the cards stay here, not on the page behind
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.begin_pan(event.globalPosition().toPoint())
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
+        event.accept()
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self.pan_to(event.globalPosition().toPoint())
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
+        event.accept()
+        self.end_pan()
+
+    # -- moving the row: drag the empty space, swipe, wheel, click a cut card -----
+
+    def offset(self) -> int:
+        return self.scroll.horizontalScrollBar().value()
+
+    def max_offset(self) -> int:
+        return self.scroll.horizontalScrollBar().maximum()
+
+    def begin_pan(self, pressed_at: QPoint) -> None:
+        """A press that may become a drag of the row (it starts after the drag distance)."""
+        self._stop_glide()
+        self._pan = (pressed_at, self.offset())
+        self._panned = False
+
+    def pan_to(self, point: QPoint) -> bool:
+        """Follow the pointer once it has moved the drag distance; True while panning."""
+        if self._pan is None or self.max_offset() <= 0:
+            return False
+        start, offset = self._pan
+        if not self._panned and (point - start).manhattanLength() < QApplication.startDragDistance():
+            return False
+        self._panned = True
+        self.scroll.horizontalScrollBar().setValue(offset - (point.x() - start.x()))
+        return True
+
+    def panning(self) -> bool:
+        return self._pan is not None and self._panned
+
+    def end_pan(self) -> bool:
+        """Let go; True when the press moved the row (so it is not also a click)."""
+        panned = self._pan is not None and self._panned
+        self._pan = None
+        self._panned = False
+        return panned
+
+    def card_is_cut(self, card: "_OverviewCard") -> bool:
+        """Part of the card is outside the visible row."""
+        left = card.mapTo(self.scroll.viewport(), QPoint(0, 0)).x()
+        return left < 0 or left + card.width() > self.scroll.viewport().width()
+
+    def reveal(self, card: "_OverviewCard") -> None:
+        """Slide the row so the whole card shows, the edge it was cut by a gap away."""
+        view = self.scroll.viewport().width()
+        left = card.mapTo(self.row, QPoint(0, 0)).x()
+        gap = self._row.spacing()
+        if left - self.offset() < 0:
+            target = left - gap
+        else:
+            target = left + card.width() + gap - view
+        self.glide_to(target)
+
+    def glide_to(self, target: int) -> None:
+        bar = self.scroll.horizontalScrollBar()
+        target = max(bar.minimum(), min(bar.maximum(), round(target)))
+        self._stop_glide()
+        if motion.reduces_motion() or target == bar.value():
+            bar.setValue(target)
+            return
+        animation = QVariantAnimation(self)
+        animation.setStartValue(float(bar.value()))
+        animation.setEndValue(float(target))
+        animation.setDuration(tokens.OVERVIEW_SETTLE_MS)
+        animation.setEasingCurve(motion.curve_swap())
+        animation.valueChanged.connect(lambda value: bar.setValue(round(float(value))))
+        self._glide = animation
+        animation.start()
+
+    def _stop_glide(self) -> None:
+        if self._glide is not None:
+            self._glide.stop()
+            self._glide.deleteLater()
+            self._glide = None
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt virtual method
+        if watched is self.scroll.viewport() and event.type() == QEvent.Type.Wheel:
+            self._wheel(event)
+            return True
+        return super().eventFilter(watched, event)
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
+        self._wheel(event)
+
+    def _wheel(self, event) -> None:
+        """A trackpad swipe follows the fingers; a wheel notch glides a step. Either axis
+        moves the row sideways: there is nothing to scroll up or down."""
+        event.accept()
+        pixels = event.pixelDelta()
+        if not pixels.isNull():
+            moved = pixels.x() if abs(pixels.x()) >= abs(pixels.y()) else pixels.y()
+            self._stop_glide()
+            bar = self.scroll.horizontalScrollBar()
+            bar.setValue(bar.value() - moved)
+            return
+        angle = event.angleDelta()
+        notches = (angle.x() if abs(angle.x()) >= abs(angle.y()) else angle.y()) / 120
+        if notches:
+            step = (OVERVIEW_CARD.width() + OVERVIEW_GAP) * self._scale
+            base = self._glide.endValue() if self._glide is not None else self.offset()
+            self.glide_to(float(base) - notches * step)

@@ -114,6 +114,9 @@ def test_custom_install_needs_confirmation_and_keeps_existing_pipeline(qtbot, co
     decision = ["cancel"]
     def choose(info):
         dialogs.append((info["text"], info["buttons"]["install"], info["buttons"]["cancel"]))
+        # Custom firmware keeps the danger rule (only the official update changed): 取消 is cream and the default.
+        cancel = info["dialog"].findChild(QPushButton, "choice_cancel")
+        assert cancel.property("boringButton") == "cream" and cancel.isDefault()
         return decision[0]
     answer_dialogs(monkeypatch, choose)
     window._firmware_page.confirm_update()

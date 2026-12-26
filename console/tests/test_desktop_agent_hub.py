@@ -424,7 +424,7 @@ def test_leaving_normal_stops_and_return_resends(rig):
     sent = len(r.device.commands)
     r.clock.advance(3)
     r.hub.tick()
-    assert len(r.device.commands) == sent and not r.hub.fault and "普通模式" in r.hub.message
+    assert len(r.device.commands) == sent and not r.hub.fault and "BORING 模式" in r.hub.message
     r.device.mode = "normal"
     poll(r)
     assert len(r.device.commands) == sent + 1 and r.device.live()

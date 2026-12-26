@@ -30,7 +30,8 @@ DEV = BuildIdentity("official", dev_label="豆包联动", dev_date="20261107")
 OFFICIAL = BuildIdentity("official")
 DIY = BuildIdentity("custom")
 DEV_FIRMWARE = "custom-desktop-events-20261104.01-gb4b9c672"
-NOTICE = "开发版不提供切回官方固件。换固件请按开发说明里的刷写步骤。"
+NOTICE = "开发版不提供切回官方固件。换固件请按开发说明里的刷写步骤。"   # the lookup key
+NOTICE_SHOWN = "开发版不提供切回官方固件。换固件请按开发版附带的刷写说明操作。"   # no names on screen (-27-03 第三节第 1 条)
 
 
 @pytest.fixture
@@ -91,7 +92,7 @@ def test_dev_package_hides_both_entries_on_the_dev_firmware(firmware_page):
     assert _button(window, "prepareOfficialRecovery") is None
     assert _label(window, "officialRecoveryHint") is None
     notice = _label(window, "devBuildFirmwareSwitchNotice")
-    assert notice is not None and notice.isVisible() and notice.text() == NOTICE
+    assert notice is not None and notice.isVisible() and notice.text() == NOTICE_SHOWN
     assert not [c for c in gateway.commands if c.name.startswith("FW_")]
 
 
@@ -199,4 +200,4 @@ def test_release_packages_still_prepare_the_bundled_recovery(firmware_page, qtbo
 @pytest.mark.parametrize("language", ("en_US", "ja_JP"))
 def test_notice_is_translated(language):
     translated = get_text_catalog().translate(NOTICE, language)
-    assert translated != NOTICE and ("developer notes" in translated or "開発メモ" in translated)
+    assert translated != NOTICE

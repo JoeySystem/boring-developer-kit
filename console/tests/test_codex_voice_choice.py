@@ -9,9 +9,9 @@ from PySide6.QtWidgets import QComboBox, QFrame, QLabel, QPushButton
 
 from controller_config.views.action_editor import ActionEditor
 from controller_config.views.mode_page import ModeStage
-from controller_config.voice_setup import voice_trial, save_voice_trial, voice_provider_key
+from controller_config.voice_setup import voice_trial, save_voice_trial, voice_provider, voice_provider_key
 from test_session_recovery import session
-from test_voice_input_ui import _enable_voice, PRESET, confirm_shortcut
+from test_voice_input_ui import _enable_voice, DEFAULT, PRESET, confirm_shortcut
 from test_ai_setup import readback
 from notice_helpers import answer_warnings
 
@@ -105,13 +105,13 @@ def test_choice_applies_only_codex_voice_then_restores_official(session, monkeyp
     assert gateway.commands[-1].name == 'VALIDATE_CONFIG'
     candidate = gateway.commands[-1].payload['config']
     assert candidate['profiles'][0]['mappings'] == original['profiles'][0]['mappings']
-    assert candidate['profiles'][0]['codex_voice'] == {**PRESET, 'modifiers': []}
+    assert candidate['profiles'][0]['codex_voice'] == DEFAULT
     assert not guide._next.isEnabled()
     readback(vm, gateway, snapshot)
     qtbot.waitUntil(lambda: window._voice_setup_dialog is not None)
     assert window._voice_setup_dialog._context_ready
     window._voice_setup_dialog.reject()
-    assert vm.model.snapshot.active_profile['codex_voice'] == {**PRESET, 'modifiers': []}
+    assert vm.model.snapshot.active_profile['codex_voice'] == DEFAULT
     window.findChild(QComboBox, 'mappingPurpose').setCurrentIndex(0)
     window.findChild(QPushButton, 'applyMappingToDevice').click()
     assert gateway.commands[-1].payload['config'] == original
@@ -166,12 +166,12 @@ def test_unapplied_codex_choice_survives_hardware_mode_switch(session, monkeypat
     window.findChild(QComboBox, 'mappingPurpose').setCurrentIndex(1)
     gateway.status_updated.emit({**snapshot.status,'operating_mode':'normal'})
     assert window._configuration_mode == 'codex'
-    assert window.findChild(ActionEditor).action() == PRESET
+    assert window.findChild(ActionEditor).action() == DEFAULT
     assert 'codex_voice' not in vm.draft.profile(0)
     assert vm.draft.profile(0)['mappings'] == original
     assert not any(c.name in {'VALIDATE_CONFIG', 'SET_CONFIG'} for c in gateway.commands)
     gateway.status_updated.emit(snapshot.status)
-    assert window.findChild(ActionEditor).action() == PRESET
+    assert window.findChild(ActionEditor).action() == DEFAULT
     assert window.findChild(QPushButton,'applyMappingToDevice').isEnabled()
 
 
@@ -184,7 +184,8 @@ def test_cancelled_codex_doubao_choice_keeps_normal_provider_and_does_not_commit
     assert window._onboarding_settings.value('ui/voice_input_software') == 'typeless'
     dialog.reject()
     window._open_voice_setup('key.8', mode='codex')
-    assert window._voice_setup_dialog.provider.currentData() == ''
+    # The cancelled 'doubao' was not kept; Codex shows the inherited global choice.
+    assert window._voice_setup_dialog.provider.currentData() == 'typeless'
     assert window._onboarding_settings.value('ui/voice_input_software') == 'typeless'
     window._voice_setup_dialog.reject()
 
@@ -197,10 +198,10 @@ def test_rollback_and_mode_change_retains_unsupported_edit_without_render_error(
         status={**snapshot.status,'operating_mode':'normal'})
     gateway.snapshot_ready.emit(older)
     assert window._configuration_mode == 'codex'
-    assert window._pending_mapping_editing_state.action == PRESET
+    assert window._pending_mapping_editing_state.action == DEFAULT
     assert 'codex_voice' not in vm.draft.profile(0)
     gateway.snapshot_ready.emit(snapshot)
-    assert window.findChild(ActionEditor).action() == PRESET
+    assert window.findChild(ActionEditor).action() == DEFAULT
     assert not any(c.name in {'VALIDATE_CONFIG', 'SET_CONFIG'} for c in gateway.commands)
 
 
@@ -217,11 +218,11 @@ def test_unsupported_pending_voice_blocks_tab_switch_without_losing_edit(session
     assert window._configuration_mode == 'codex'
     stage = next(stage for stage in window.findChildren(ModeStage) if stage.isVisible())
     assert stage.state().word == 'CODEX'
-    assert window._pending_mapping_editing_state.action == PRESET
+    assert window._pending_mapping_editing_state.action == DEFAULT
     assert 'codex_voice' not in vm.draft.profile(0)
     assert not any(c.name in {'VALIDATE_CONFIG', 'SET_CONFIG'} for c in gateway.commands)
     gateway.snapshot_ready.emit(snapshot)
-    assert window.findChild(ActionEditor).action() == PRESET
+    assert window.findChild(ActionEditor).action() == DEFAULT
 
 
 @pytest.mark.parametrize('language', ['zh_CN','en_US','ja_JP'])
@@ -274,3 +275,18 @@ def test_codex_choice_segments_fit_the_card(session, monkeypatch, tmp_path, qtbo
         assert segments.mapTo(card, QPoint()).x() + segments.width() <= card.width()
     finally:
         window._language_manager.set_language('zh_CN')
+
+
+def test_codex_and_shared_voice_inherit_the_global_choice_until_they_have_their_own(tmp_path):
+    # 0.2.1 had this fallback; 0.3.0 lost it.
+    settings = QSettings(str(tmp_path / "voice.ini"), QSettings.IniFormat)
+    assert voice_provider(settings, "device", 3, "codex") == "other"
+    settings.setValue("ui/voice_input_software", "typeless")
+    assert voice_provider(settings, "device", 3, "codex") == "typeless"
+    assert voice_provider(settings, "device", mode="global") == "typeless"
+    assert voice_provider(settings, "device", 3, "normal") == "typeless"
+    settings.setValue(voice_provider_key("device", 3, "codex"), "doubao")
+    settings.setValue(voice_provider_key("device", mode="global"), "wispr")
+    assert voice_provider(settings, "device", 3, "codex") == "doubao"
+    assert voice_provider(settings, "device", mode="global") == "wispr"
+    assert voice_provider(None, "device", 3, "codex") == "other"

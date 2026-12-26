@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import QPoint, QSettings, Qt
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QLabel, QMenu, QPushButton, QWidget
 
 import controller_config.background_helper as background_helper
@@ -31,7 +32,7 @@ from controller_config.codex_usage import (
     CodexUsageSnapshot,
     CodexUsageStatus,
 )
-from controller_config.i18n import ENGLISH, SIMPLIFIED_CHINESE, LanguageManager
+from controller_config.i18n import ENGLISH, JAPANESE, SIMPLIFIED_CHINESE, LanguageManager
 from controller_config.views.ui import ProgressRing
 
 
@@ -304,6 +305,7 @@ def test_second_configurator_instance_activates_existing_process(qtbot) -> None:
         primary.close()
 
 
+@pytest.mark.allow_stray_windows   # a bare QWidget stands in for the Console window
 def test_macos_activation_restores_hidden_console(qapp, qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(background_helper.QSystemTrayIcon, "isSystemTrayAvailable", lambda: False)
     monkeypatch.setattr(PromptBackgroundController, "background_enabled", property(lambda self: True))
@@ -336,7 +338,7 @@ def test_macos_activation_restores_hidden_console(qapp, qtbot, tmp_path, monkeyp
         controller.deleteLater()
 
 
-def test_macos_native_reopen_restores_hidden_console(qapp, qtbot, tmp_path, monkeypatch):
+def test_macos_native_reopen_restores_hidden_console(qapp, qtbot, tmp_path, monkeypatch, native_watchdog):
     if sys.platform != "darwin" or qapp.platformName() != "cocoa":
         pytest.skip("Requires Cocoa's real reopen event delivery")
     import AppKit
@@ -962,7 +964,7 @@ def test_background_quota_panel_retranslates_without_reopening(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS native menu bar only")
-def test_native_menu_bar_item_keeps_quota_as_readable_text(qapp) -> None:
+def test_native_menu_bar_item_keeps_quota_as_readable_text(qapp, native_watchdog) -> None:
     activations = []
     item = _MacTextStatusItem(lambda: activations.append(True))
     try:
@@ -1014,3 +1016,146 @@ def test_menu_bar_display_choice_persists_and_keeps_usage_details(qapp, tmp_path
     assert restored._native_status_item.title.startswith('Claude')
     restored.set_menu_bar_display('both')
     assert restored._native_claude_status_item.title.startswith('Claude')
+
+
+def test_windows_tray_keeps_the_close_to_tray_switch(qapp, tmp_path, monkeypatch) -> None:
+    # the console window shows no menu bar on Windows, so the one helper
+    # switch that works there (no login start on Windows) moves into the tray.
+    monkeypatch.setattr(
+        background_helper.QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True)
+    )
+    settings = QSettings(str(tmp_path / "win-tray.ini"), QSettings.Format.IniFormat)
+    controller = PromptBackgroundController(
+        qapp, shutdown=lambda: None, settings=settings, platform="win32",
+    )
+    try:
+        switch = controller._tray_menu.findChild(QAction, "trayBackgroundAction")
+        assert switch is controller._tray_background
+        assert switch in controller._tray_menu.actions()
+        assert switch.isCheckable() and switch.isChecked()
+        assert switch.text() == background_helper.translate_ui_text("关闭窗口后在菜单栏运行")
+        switch.setChecked(False)
+        assert settings.value(BACKGROUND_ENABLED_KEY) in (False, "false")
+        assert not controller.background_enabled
+    finally:
+        if controller._tray is not None:
+            controller._tray.hide()
+
+
+def test_macos_tray_leaves_the_switch_to_the_menu_bar(qapp, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        background_helper.QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True)
+    )
+    monkeypatch.setattr(background_helper, "_MacTextStatusItem", lambda *_args: (_ for _ in ()).throw(RuntimeError()))
+    controller = PromptBackgroundController(
+        qapp, shutdown=lambda: None, platform="darwin",
+        settings=QSettings(str(tmp_path / "mac-tray.ini"), QSettings.Format.IniFormat),
+    )
+    try:
+        assert controller._tray_background is None
+    finally:
+        if controller._tray is not None:
+            controller._tray.hide()
+
+
+# -- Windows tray: the Console's own icon and name (the firmware owner, 0.3.2 Windows 真机) --------
+
+def _windows_tray(qapp, tmp_path, monkeypatch, *, language=SIMPLIFIED_CHINESE, **kwargs):
+    monkeypatch.setattr(
+        background_helper.QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True)
+    )
+    manager = LanguageManager(
+        qapp, settings=QSettings(str(tmp_path / "tray-language.ini"), QSettings.Format.IniFormat),
+        initial_language=language, persist=False,
+    )
+    controller = PromptBackgroundController(
+        qapp, shutdown=lambda: None, platform="win32", language_manager=manager,
+        settings=QSettings(str(tmp_path / "tray.ini"), QSettings.Format.IniFormat), **kwargs,
+    )
+    return manager, controller
+
+
+@pytest.mark.parametrize(("language", "official", "diy"), [
+    (SIMPLIFIED_CHINESE, "BORING 控制台", "BORING Console Community"),
+    (ENGLISH, "BORING Console", "BORING Console Community"),
+    (JAPANESE, "BORING Console", "BORING Console Community"),
+])
+@pytest.mark.parametrize("origin", ["official", "custom"])
+def test_windows_tray_hover_text_starts_with_the_console_name(
+        qapp, tmp_path, monkeypatch, language, official, diy, origin) -> None:
+    manager, controller = _windows_tray(qapp, tmp_path, monkeypatch, language=language,
+                                        build_origin=origin)
+    try:
+        name = official if origin == "official" else diy
+        assert controller.display_name() == name
+        controller.set_helper_status(online=True, state_label="助手在线", message="助手在线")
+        first, second = controller._tray.toolTip().split("\n")
+        assert first == name
+        # Usage and the helper's state on the second line, translated; no second product name.
+        assert "Codex" in second and "Claude" in second
+        assert second.endswith(manager.translate("助手在线"))
+        assert manager.translate("BORING 主机自动化助手") not in second
+        assert len(controller._tray.toolTip()) <= background_helper.TRAY_TOOLTIP_LIMIT
+    finally:
+        controller._tray.hide()
+        manager.set_language(SIMPLIFIED_CHINESE)
+
+
+def test_windows_tray_name_matches_the_window_title(qapp, tmp_path, monkeypatch) -> None:
+    from controller_config.build_identity import translated_display_name
+
+    _manager, controller = _windows_tray(qapp, tmp_path, monkeypatch, build_origin="custom",
+                                         dev_build=True)
+    try:
+        assert controller.display_name() == translated_display_name(
+            background_helper.translate_ui_text, official=False, dev_build=True)
+        assert controller.display_name() == "BORING Console Community 开发版"
+    finally:
+        controller._tray.hide()
+
+
+@pytest.mark.skip(reason="社区版不附官方应用图标")
+def test_windows_tray_uses_the_console_icon_at_every_scale(qapp, tmp_path, monkeypatch) -> None:
+    from PySide6.QtWidgets import QStyle
+
+    _manager, controller = _windows_tray(qapp, tmp_path, monkeypatch)
+    try:
+        controller.set_codex_usage_snapshot(CodexUsageSnapshot.unavailable())  # used to swap the icon
+        icon = controller._tray.icon()
+        sizes = {size.width() for size in icon.availableSizes()}
+        assert set(background_helper.TRAY_ICON_SIZES) <= sizes
+        generic = qapp.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)
+        assert icon.cacheKey() != generic.cacheKey()
+        for size in background_helper.TRAY_ICON_SIZES:
+            pixmap = icon.pixmap(size, size)
+            assert pixmap.width() == size and not pixmap.toImage().isNull()
+        assert not icon.isMask()  # the coloured icon, not the old black "AI 额度" text
+    finally:
+        controller._tray.hide()
+
+
+def test_windows_tray_notices_are_titled_with_the_console_name(qapp, tmp_path, monkeypatch) -> None:
+    manager, controller = _windows_tray(qapp, tmp_path, monkeypatch, language=ENGLISH,
+                                        build_origin="custom")
+    shown = []
+    monkeypatch.setattr(controller._tray, "showMessage", lambda title, text, *_args: shown.append((title, text)))
+    window = QWidget()
+    try:
+        controller.attach_window(window)
+        window.show()
+        assert controller.hide_window()
+        controller.notify_failure("BORING device disconnected", "Reconnect and read the configuration.")
+        assert shown == [
+            ("BORING Console Community", manager.translate("助手离线；等待设备连接")),
+            ("BORING Console Community", "BORING device disconnected\nReconnect and read the configuration."),
+        ]
+    finally:
+        controller._tray.hide()
+        manager.set_language(SIMPLIFIED_CHINESE)
+
+
+def test_tray_tooltip_keeps_the_name_and_fits_127_characters() -> None:
+    text = background_helper.tray_tooltip("BORING Console DIY", "Codex 5h 25% · " * 20)
+    assert text.startswith("BORING Console DIY\n")
+    assert len(text) == background_helper.TRAY_TOOLTIP_LIMIT and text.endswith("…")
+    assert background_helper.tray_tooltip("A", "short") == "A\nshort"

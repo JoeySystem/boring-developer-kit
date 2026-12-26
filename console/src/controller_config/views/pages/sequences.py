@@ -131,7 +131,7 @@ class SequencesPage:
         if self.selected_macro_id not in macro_ids:
             self.selected_macro_id = macro_ids[0] if macro_ids else None
         scroll.setProperty("macroId", self.selected_macro_id)
-        editing_enabled = not self._view_model.write_transaction.blocks_editing
+        editing_enabled = True   # writes never lock editing (autosave, design decision B)
 
         editor_card = card()
         editor_layout = QVBoxLayout(editor_card)

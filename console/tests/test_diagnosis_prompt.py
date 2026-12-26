@@ -21,28 +21,53 @@ from controller_config.views.ui.copy_diagnostics import (
 from test_session_recovery import session  # noqa: F401
 
 
-def test_prompt_body_is_joeys_text_with_its_placeholder():
+def test_prompt_body_is_the_shipped_text_with_its_placeholder():
     body = dp.prompt_body()
     assert body.startswith("请帮我排查 BORING 设备遇到的问题")
-    assert "提示词版本：diag-v1-" in body
+    assert "提示词版本：diag-v2-20261130" in body
     assert sum(line.strip() == PROMPT_PLACEHOLDER for line in body.splitlines()) == 1
     assert body.rstrip().endswith("现在先根据我说的情况开始。")
 
 
+def test_v2_comes_in_three_languages_lined_up():
+    """One text per screen language, paragraph for paragraph."""
+    starts = {"zh_CN": "请帮我排查", "en_US": "Please help me troubleshoot",
+              "ja_JP": "BORING デバイスで起きている問題"}
+    bodies = {language: dp.prompt_body(language) for language in dp.PROMPT_RESOURCES}
+    assert set(bodies) == set(starts)
+    for language, body in bodies.items():
+        assert body.startswith(starts[language])
+        assert body.count("diag-v2-20261130") == 2
+        assert sum(line.strip() == PROMPT_PLACEHOLDER for line in body.splitlines()) == 1
+        # the block markers stay as Console writes them, in every language (J9)
+        assert "--- BORING Console" in body and BLOCK_END in body
+    counts = {len(body.splitlines()) for body in bodies.values()}
+    assert len(counts) == 1
+
+
 def test_each_kind_adds_the_prompts_own_line_and_other_adds_none():
     block = f"{BLOCK_START}\nlink: usb\n{BLOCK_END}"
-    body = dp.prompt_body()
-    for key, _label, line in dp.KINDS:
-        text = dp.prompt_text(key, block)
-        assert PROMPT_PLACEHOLDER not in text and BLOCK_START in text
-        if line:
-            first = text.splitlines()[0]
-            assert first == f"我遇到的问题类型：{line}"
-            # the line is word for word one of the prompt's A～J kinds
-            assert any(row.strip() == line for row in body.splitlines())
-        else:
-            assert text.startswith("请帮我排查")
-    assert PROMPT_WITHOUT_CONSOLE in dp.prompt_text("other", None)
+    for language, starts_with in (("zh_CN", "请帮我排查"), ("en_US", "Please help me"),
+                                  ("ja_JP", "BORING デバイス")):
+        body = dp.prompt_body(language)
+        for key, _label, letter in dp.KINDS:
+            text = dp.prompt_text(key, block, language)
+            assert PROMPT_PLACEHOLDER not in text and BLOCK_START in text
+            if letter:
+                line = dp.kind_line(letter, language)
+                assert line.startswith(f"{letter} ")
+                first = text.splitlines()[0]
+                assert first == dp.KIND_LINES[language].format(kind=line)
+                # the line is word for word one of that prompt's A～J kinds
+                assert any(row.strip() == line for row in body.splitlines())
+            else:
+                assert text.startswith(starts_with)
+    assert dp.prompt_text("bluetooth", block, "zh_CN").startswith("我遇到的问题类型：B 蓝牙连不上")
+    assert dp.prompt_text("bluetooth", block, "en_US").startswith("My problem type: B Bluetooth")
+    assert dp.prompt_text("bluetooth", block, "ja_JP").startswith("問題の種類：B Bluetooth")
+    assert PROMPT_WITHOUT_CONSOLE in dp.prompt_text("other", None, "zh_CN")
+    assert "(Console diagnostics not included)" in dp.prompt_text("other", None, "en_US")
+    assert "（Console の診断情報は含まれていません）" in dp.prompt_text("other", None, "ja_JP")
 
 
 def test_general_wall_has_the_entry_and_the_dialog_copies(session, qtbot):  # noqa: F811

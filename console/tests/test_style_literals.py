@@ -46,36 +46,37 @@ EXEMPT = {
 # step 3b (selectors no widget can match removed) and step 3c (old layers moved
 # to style/sheets.py with LEGACY_* colour tokens), then by the progress ring
 # (进度条点阵样式 定稿 v1: the old QProgressBar rules and the menu bar quota bar went),
-# then by the shared dialog shell (B v0.4) replacing the voice, AI setup and onboarding shells.
+# then by the shared dialog shell (B v0.4) replacing the voice, AI setup and onboarding shells,
+# then by the 全界面刻度 answers: font sizes and radii read from the tokens.
 CEILINGS = {
-    "appearance.py": {"radius": 24},
-    "background_helper.py": {"hex": 1, "inline_style": 3},
+    "appearance.py": {"radius": 17},
+    "background_helper.py": {"hex": 0, "inline_style": 3},
     "onboarding/dialog.py": {"inline_style": 1},
-    "views/action_editor.py": {"font_size": 3, "inline_style": 3},
-    "views/actions.py": {"hex": 3, "radius": 1, "inline_style": 1},
+    "views/action_editor.py": {"inline_style": 3},
+    "views/actions.py": {"hex": 3, "inline_style": 1},
     "views/ai_setup.py": {"radius": 1, "inline_style": 1},
     "views/automation.py": {"inline_style": 1},
     "views/connection_terminal.py": {"hex": 6, "font_size": 1, "inline_style": 2},
     "views/extensions.py": {"inline_style": 1},
     "views/main_window.py": {
-        "hex": 6, "font_size": 3, "inline_style": 8,
+        "hex": 6, "inline_style": 7,
     },
     # The Mode page scales with the window (Mode页 定稿 v1): its sizes follow the scale,
     # so one helper sets its stylesheets; every colour in them is a token.
     "views/mode_page.py": {"inline_style": 1},
     # Moved out of main_window.py unchanged with the pages (规划第 11 节).
     "views/pages/common.py": {"hex": 1},
-    "views/pages/firmware.py": {"hex": 1, "font_size": 1, "inline_style": 3},
+    "views/pages/firmware.py": {"inline_style": 3},
     "views/pages/state.py": {"inline_style": 1},
     "views/preferences_editor.py": {"hex": 3, "inline_style": 2},
     "views/prompt_library_editor.py": {"inline_style": 2},
     "views/screen_glyph_editor.py": {"hex": 1, "qcolor_rgb": 1},
-    "views/settings_wall.py": {"font_size": 13, "radius": 2, "inline_style": 5},
+    "views/settings_wall.py": {"radius": 1, "inline_style": 4},
     "views/v4_widgets.py": {"qcolor_rgb": 1},
     # The dialog shell styles itself only when it has no parent window to inherit from.
     "views/ui/dialog.py": {"inline_style": 1},
-    "views/voice_practice.py": {"hex": 5, "radius": 2, "inline_style": 3},
-    "views/workflows.py": {"hex": 1, "rgba": 3, "radius": 1, "inline_style": 2},
+    "views/voice_practice.py": {"hex": 4, "radius": 1, "inline_style": 3},
+    "views/workflows.py": {"hex": 1, "rgba": 3, "inline_style": 2},
 }
 
 

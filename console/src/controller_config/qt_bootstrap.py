@@ -26,7 +26,11 @@ def prepare_qt_platform_plugins() -> None:
 
     _platform_plugin_temp = tempfile.TemporaryDirectory(prefix="boring-qt-platforms-")
     destination = Path(_platform_plugin_temp.name)
-    for category in ("platforms", "imageformats", "tls"):
+    # The same plugin folders the Nuitka app bundle carries, so a source run loads
+    # what the installer loads. `styles` (libqmacstyle) is not needed to look right:
+    # the Console draws with Fusion, built into Qt (style/qt_style.py).
+    # `iconengines` is the SVG icon engine.
+    for category in ("iconengines", "imageformats", "platforms", "styles", "tls"):
         if (source / category).is_dir():
             shutil.copytree(source / category, destination / category, copy_function=shutil.copy)
     os.environ.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(destination / "platforms"))

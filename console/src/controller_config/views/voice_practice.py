@@ -123,7 +123,7 @@ class VoicePractice(QFrame):
         self._received = QLabel("1", objectName="voiceReceivedMark")
         self._sent = QLabel("2", objectName="voiceSentMark")
         for mark, text in ((self._received, "收到文字"), (self._sent, "练习发送")):
-            mark.setStyleSheet("color: #FF6A00; font-weight: 700;")
+            mark.setStyleSheet(f"color: {tokens.ACCENT}; font-weight: 600;")
             steps.addWidget(mark)
             steps.addWidget(QLabel(text))
             steps.addStretch(1)
@@ -150,7 +150,7 @@ class VoicePractice(QFrame):
         self._message.setAccessibleName("练习消息")
         self._message.setMinimumHeight(90)
         self._message.setMaximumHeight(160)
-        self._message.setStyleSheet("background: #3A2B20; border-radius: 14px; padding: 14px;")
+        self._message.setStyleSheet(f"background: #3A2B20; border-radius: {tokens.RADIUS_BLOCK}px; padding: 14px;")
         layout.addWidget(self._message)
         self._retry = QPushButton("再练一次", objectName="voicePracticeRetry")
         self._retry.setAutoDefault(False)

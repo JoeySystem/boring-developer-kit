@@ -116,3 +116,67 @@ class Pop(QObject):
         if self.animation.state() != QVariantAnimation.State.Running and self.animation.currentTime() in (0, self.animation.duration()):
             return 1.0
         return pop_scale(float(self.animation.currentValue() or 0.0))
+
+
+QWIDGETSIZE_MAX = (1 << 24) - 1
+
+
+class Reveal(QObject):
+    """A widget that grows from no height when it appears and shrinks before it hides,
+    so the box around it eases instead of jumping (录制框 on
+    重新录制 / 取消录制). Call set_visible() instead of setVisible()."""
+
+    def __init__(self, widget, duration: int = SHORT) -> None:
+        super().__init__(widget)
+        self._widget = widget
+        self._shown = not widget.isHidden()
+        self._animation = QVariantAnimation(self)
+        self._animation.setDuration(duration)
+        self._animation.setEasingCurve(curve_in())
+        self._animation.valueChanged.connect(lambda value: widget.setMaximumHeight(max(0, round(value))))
+        self._animation.finished.connect(self._settle)
+
+    def shown(self) -> bool:
+        """Where it is heading: True while growing or shown."""
+        return self._shown
+
+    def set_visible(self, visible: bool) -> None:
+        widget = self._widget
+        running = self._animation.state() == QVariantAnimation.State.Running
+        if visible == self._shown and (running or visible == (not widget.isHidden())):
+            return
+        self._shown = visible
+        window = widget.window()
+        if reduces_motion() or window is None or not window.isVisible():
+            self._animation.stop()
+            widget.setMaximumHeight(QWIDGETSIZE_MAX)
+            widget.setVisible(visible)
+            return
+        start = 0 if widget.isHidden() else widget.height()
+        self._animation.stop()
+        if visible:
+            widget.setMaximumHeight(start)
+            widget.show()
+            end = self._natural_height()
+        else:
+            end = 0
+        self._animation.setStartValue(float(start))
+        self._animation.setEndValue(float(end))
+        self._animation.start()
+
+    def _natural_height(self) -> int:
+        widget = self._widget
+        width = widget.width()
+        parent = widget.parentWidget()
+        if parent is not None and parent.layout() is not None:
+            margins = parent.layout().contentsMargins()
+            width = max(width, parent.width() - margins.left() - margins.right())
+        if widget.hasHeightForWidth() and width > 0:
+            return widget.heightForWidth(width)
+        return widget.sizeHint().height()
+
+    def _settle(self) -> None:
+        widget = self._widget
+        if not self._shown:
+            widget.hide()
+        widget.setMaximumHeight(QWIDGETSIZE_MAX)

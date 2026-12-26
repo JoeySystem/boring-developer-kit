@@ -20,6 +20,7 @@ from controller_config.views.ui import notice
 from controller_config.drafts import macro_steps_encoded_size
 from controller_config.i18n import set_translatable_text, translate_ui_text
 from controller_config.protocol.contract import ConfigEditorRules
+from controller_config.views.ui.dot_number_field import DotNumberField
 
 
 STEP_LABELS = {
@@ -94,7 +95,7 @@ class MacroStepRow(QWidget):
             widget.setPlaceholderText("英文、数字和符号（ASCII）")
             widget.textChanged.connect(self.changed)
         else:
-            widget = QSpinBox(objectName="macroStepDelay")
+            widget = DotNumberField(objectName="macroStepDelay")
             delay_range = self._rules.macro_delay_ms
             widget.setRange(delay_range.minimum, delay_range.maximum)
             default_duration = max(delay_range.minimum, min(100, delay_range.maximum))

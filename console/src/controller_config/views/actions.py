@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QMenu,
     QPlainTextEdit,
     QPushButton,
     QStackedWidget,
@@ -19,8 +18,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from controller_config.views.ui.menu import Menu
+from controller_config.views.ui.button import Button
 from controller_config.host_actions import HostActionProvider
 from controller_config.i18n import set_translatable_text, translate_ui_text
+from controller_config.style import tokens
 from controller_config.views.automation import AutomationPage
 from controller_config.views.extensions import ExtensionsPage
 from controller_config.views.workflows import WorkflowPage
@@ -71,8 +73,8 @@ class ActionsPage(QWidget):
         self._resume.setProperty("buttonRole", "primary")
         self._resume.clicked.connect(lambda: self.show_section(self.EDIT_ACTION))
         header.addWidget(self._resume)
-        more = QPushButton("更多", objectName="actionMore")
-        menu = QMenu(more)
+        more = Button("更多", "secondary", object_name="actionMore")
+        menu = Menu(more)
         menu.addAction("导入自定义动作", self._import_workflow)
         menu.addAction("使用保存摘录模板", self._new_reference_workflow)
         menu.addSeparator()
@@ -142,7 +144,7 @@ class ActionsPage(QWidget):
             button.setIconSize(QSize(24, 24))
             button.setProperty("buttonRole", "secondary")
             button.clicked.connect(callback)
-            box.addWidget(button)
+            box.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)   # as wide as its words
             caption = QLabel(example)
             caption.setWordWrap(True)
             box.addWidget(caption)
@@ -153,9 +155,10 @@ class ActionsPage(QWidget):
         for title, callback in (("保存复制的文字", self._new_reference_workflow),
                                 ("打开工作环境", self._new_workspace_workflow),
                                 ("自定义步骤", self._new_workflow)):
-            button = QPushButton(title)
+            button = Button(title, "secondary")
             button.clicked.connect(callback)
             template_layout.addWidget(button)
+        template_layout.addStretch(1)
         self._templates.hide()
         layout.addWidget(self._choices)
         layout.addWidget(self._templates)
@@ -275,10 +278,11 @@ class ActionsPage(QWidget):
             trigger.addItem(translate_ui_text("直接绑定设备键"), None)
             for prompt_id in choices:
                 name = names.get(prompt_id)
-                label = f"提示词 {prompt_id} · {name}" if name else f"提示词槽位 {prompt_id}"
+                label = translate_ui_text(f"提示词 {prompt_id} · {name}" if name else f"提示词槽位 {prompt_id}")
                 if bindings.get(prompt_id):
-                    label += f" · 当前 Profile：{'、'.join(bindings[prompt_id])}"
-                trigger.addItem(translate_ui_text(label), prompt_id)
+                    keys = translate_ui_text("、").join(translate_ui_text(key) for key in bindings[prompt_id])
+                    label += f" · {translate_ui_text('当前方案按键：')}{keys}"
+                trigger.addItem(label, prompt_id)
             if selected is not None and trigger.findData(selected) < 0:
                 trigger.addItem(translate_ui_text(f"提示词槽位 {selected} · 需重新配置"), selected)
             if selected is not None:
@@ -341,10 +345,10 @@ class _MyActionsPage(QWidget):
         self._list = QListWidget(objectName="myActionList")
         self._list.setSpacing(6)
         self._list.setWordWrap(True)
-        self._list.setStyleSheet("""
-            QListWidget#myActionList { background: transparent; border: none; padding: 0; }
-            QListWidget#myActionList::item { padding: 12px; border: 1px solid transparent; border-radius: 12px; }
-            QListWidget#myActionList::item:selected { background: #302C27; color: #EFEAE0; border-color: #FF6A00; }
+        self._list.setStyleSheet(f"""
+            QListWidget#myActionList {{ background: transparent; border: none; padding: 0; }}
+            QListWidget#myActionList::item {{ padding: 12px; border: 1px solid transparent; border-radius: {tokens.RADIUS_BLOCK}px; }}
+            QListWidget#myActionList::item:selected {{ background: #302C27; color: #EFEAE0; border-color: #FF6A00; }}
         """)
         self._list.currentItemChanged.connect(lambda *_: self._edit.setEnabled(self._list.currentItem() is not None))
         card_layout.addWidget(self._list, 1)
@@ -478,12 +482,15 @@ class _DevelopActionsPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
         lanes = QFrame(objectName="actionTabs")
+        # The two lanes are a pick-one switch: the shared segmented look (-27-03 第三节第 8 条).
+        lanes.setProperty("segmented", True)
         lane_layout = QHBoxLayout(lanes)
         lane_layout.setContentsMargins(4, 4, 4, 4)
         self._group = QButtonGroup(self)
         self._group.setExclusive(True)
         for label, index in (("脚本导入", self.LOCAL_SCRIPT), ("扩展", self.EXTENSION)):
             button = QPushButton(label, objectName="developerLaneTab")
+            button.setProperty("segmentOption", True)
             button.setCheckable(True)
             button.setProperty("developerLane", index)
             button.clicked.connect(
@@ -491,8 +498,7 @@ class _DevelopActionsPage(QWidget):
             )
             self._group.addButton(button, index)
             lane_layout.addWidget(button)
-        lane_layout.addStretch(1)
-        layout.addWidget(lanes)
+        layout.addWidget(lanes, 0, Qt.AlignmentFlag.AlignLeft)  # the track hugs its two options
         self._stack = QStackedWidget(objectName="developerLaneStack")
         self._view_model = view_model
         self._prompt_names = prompt_names

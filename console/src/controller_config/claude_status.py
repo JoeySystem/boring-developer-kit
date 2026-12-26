@@ -119,6 +119,14 @@ class ClaudeStatusBridge(QObject):
         if not self.installation.record_path.exists():
             return
         self.inspect()
+        if self.installation.heals_silently(self.inspection):
+            # Upgrade from packaged 0.2.x: its Hooks start a file this bundle
+            # no longer has. Same repair as the button; if it fails the
+            # button stays, the current inspection is kept.
+            try:
+                self.inspection = self.installation.install()
+            except (OSError, ValueError, TypeError):
+                pass
         if self.inspection.installed and not self.inspection.problem:
             self._enable_receiver()
 

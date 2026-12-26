@@ -1,7 +1,9 @@
 """Card and its header row.
 
 Card is the existing V4Card (views/v4_widgets.py: four roles, optional dot
-texture, painted surface) with the padding most cards use today:
+texture, painted surface): every role paints the one card background
+tokens.SURFACE_CARD (like a wall tile) with corners tokens.RADIUS_CARD
+(20), design decision. It has the padding most cards use today:
 24, 20, 24, 22 and 10 between blocks (17 cards, e.g. views/actions.py:336;
 审查报告 3.5). Add content with card.layout().addWidget(...).
 

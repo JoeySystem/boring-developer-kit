@@ -22,15 +22,15 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (
-    QAbstractButton, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+    QAbstractButton, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
     QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from controller_config.actions import (
-    CONSUMER_USAGE_LABELS, ActionDefinition, action_field_choices, describe_action,
+    CONSUMER_USAGE_LABELS, CONSUMER_USAGE_NOTES, ActionDefinition, action_field_choices, describe_action,
 )
 from controller_config.i18n import SKIP_TRANSLATION_PROPERTY
 from controller_config.i18n import translate_ui_text as tr
@@ -38,6 +38,7 @@ from controller_config.style import tokens
 from controller_config.views.action_editor import ShortcutRecorder
 from controller_config.views.ui.dialog import MEDIUM, Dialog, _WarningMark
 from controller_config.views.ui.segmented import SegmentedControl
+from controller_config.views.ui.visibility import set_shown
 
 # The ten kinds, in the draft's order: (kind, title, what it does).
 KINDS = (
@@ -131,11 +132,11 @@ class _KindTile(QAbstractButton):
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, tr("现在"))
             right = badge.left() - 6
         painter.setPen(QColor(ink))
-        painter.setFont(_font(13.5, bold=True))
+        painter.setFont(_font(tokens.FONT_BODY, bold=True))  # 13.5 → 13
         painter.drawText(QRectF(body.left() + 16, body.top() + 9, right - body.left() - 16, 20),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, tr(self.title))
         painter.setPen(QColor(soft))
-        small = _font(11)
+        small = _font(tokens.FONT_MICRO)
         painter.setFont(small)
         note = tr(self.reason or self.note)
         note = QFontMetricsF(small).elidedText(note, Qt.TextElideMode.ElideRight, right - body.left() - 16)
@@ -195,21 +196,21 @@ class _ChoiceRow(QAbstractButton):
         chosen = self.isChecked()
         painter.setPen(QPen(QColor(tokens.TEXT_PRIMARY), 1.4) if chosen else Qt.PenStyle.NoPen)
         painter.setBrush(QColor(tokens.SURFACE_3 if chosen else tokens.SURFACE_2))
-        painter.drawRoundedRect(body, 14, 14)
+        painter.drawRoundedRect(body, tokens.RADIUS_LIST_ROW, tokens.RADIUS_LIST_ROW)  # 14 → 16
         enabled = self.isEnabled()
         painter.setPen(QColor(tokens.TEXT_PRIMARY if enabled else tokens.TEXT_TERTIARY))
-        painter.setFont(_font(13))
+        painter.setFont(_font(tokens.FONT_BODY))
         top = body.top() + (8 if self.note else 0)
         painter.drawText(QRectF(body.left() + 14, top, body.width() - 120, 20 if self.note else body.height()),
                          Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.title)
         if self.note:
             painter.setPen(QColor(tokens.TEXT_SECONDARY if enabled else tokens.TEXT_TERTIARY))
-            painter.setFont(_font(11))
+            painter.setFont(_font(tokens.FONT_MICRO))
             painter.drawText(QRectF(body.left() + 14, top + 20, body.width() - 120, 16),
                              Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.note)
         if self.edit:
             painter.setPen(QColor(tokens.TEXT_SECONDARY))
-            painter.setFont(_font(11.5))
+            painter.setFont(_font(tokens.FONT_MICRO))  # 11.5 → 11
             painter.drawText(self._edit_rect(), Qt.AlignmentFlag.AlignCenter, f"{tr('编辑')} ›")
         centre = QPointF(body.right() - 22, body.center().y())
         painter.setPen(QPen(QColor(tokens.ACCENT if chosen else tokens.TEXT_SECONDARY), 1.4))
@@ -246,8 +247,76 @@ def _notice(text: str) -> QFrame:
     return box
 
 
-def _flow(widgets: list[QWidget], per_row: int) -> QWidget:
+class _WrapRows(QLayout):
+    """Left-aligned rows of at most `per_row` widgets that wrap early when the
+    width runs out (English and Japanese chip labels are longer)."""
+
+    def __init__(self, parent: QWidget, *, per_row: int, spacing: int) -> None:
+        super().__init__(parent)
+        self._items = []
+        self._per_row = per_row
+        self.setSpacing(spacing)
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item) -> None:  # noqa: N802 - Qt virtual method
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):  # noqa: N802 - Qt virtual method
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index: int):  # noqa: N802 - Qt virtual method
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802 - Qt virtual method
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt virtual method
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt virtual method
+        return self._arrange(QRect(0, 0, width, 0), place=False)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802 - Qt virtual method
+        super().setGeometry(rect)
+        self._arrange(rect, place=True)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt virtual method
+        # As wide as the first row would be; the height follows the real width.
+        row = self._items[:self._per_row]
+        width = sum(item.sizeHint().width() for item in row) + self.spacing() * max(0, len(row) - 1)
+        return QSize(width, self.heightForWidth(width))
+
+    def minimumSize(self) -> QSize:  # noqa: N802 - Qt virtual method
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        return size
+
+    def _arrange(self, rect: QRect, *, place: bool) -> int:
+        x, y, row_height, in_row = rect.x(), rect.y(), 0, 0
+        for item in self._items:
+            hint = item.sizeHint()
+            if in_row and (in_row >= self._per_row or x + hint.width() > rect.right() + 1):
+                x, y, row_height, in_row = rect.x(), y + row_height + self.spacing(), 0, 0
+            if place:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x += hint.width() + self.spacing()
+            row_height = max(row_height, hint.height())
+            in_row += 1
+        return y + row_height - rect.y()
+
+
+def _flow(widgets: list[QWidget], per_row: int, *, wrap: bool = False) -> QWidget:
+    """Chips in rows of `per_row`; with `wrap`, a row also ends where the width does."""
     holder = QWidget()
+    if wrap:
+        rows = _WrapRows(holder, per_row=per_row, spacing=8)
+        for widget in widgets:
+            rows.addWidget(widget)
+        return holder
     grid = QVBoxLayout(holder)
     grid.setContentsMargins(0, 0, 0, 0)
     grid.setSpacing(8)
@@ -440,13 +509,16 @@ class OtherActionDialog(Dialog):
         now = self._same_kind()
         for usage in CONSUMER_ORDER:
             chip = _chip(tr(CONSUMER_USAGE_LABELS[usage]), object_name=f"otherActionConsumer_{usage}")
+            if usage in CONSUMER_USAGE_NOTES:
+                chip.setToolTip(tr(CONSUMER_USAGE_NOTES[usage]))
             group.addButton(chip, usage)
             chips.append(chip)
             if now and now.get("type") == "consumer" and now.get("usage") == usage:
                 chip.setChecked(True)
                 self._set_pending({"type": "consumer", "usage": usage})
         group.idClicked.connect(lambda usage: self._set_pending({"type": "consumer", "usage": usage}))
-        box.addWidget(_flow(chips, 5))
+        # 一行最多 5 颗，英文、日文字长就按宽度提早换行（不再伸出框外）。
+        box.addWidget(_flow(chips, 5, wrap=True))
 
     def _kind_mouse(self, box: QVBoxLayout, *, blocked: bool) -> None:
         fields = {item.name: item for item in self._definitions["mouse"].fields}
@@ -470,6 +542,8 @@ class OtherActionDialog(Dialog):
         click_box.addWidget(_flow(click_chips, 3))
         pages.addWidget(click_page)
         inputs: dict[str, QLineEdit] = {}
+        # A number out of range is said under the field that holds it (design decision A8).
+        errors: dict[str, QLabel] = {}
 
         def pair(names: tuple[tuple[str, str], ...]) -> QWidget:
             holder = QWidget()
@@ -481,15 +555,18 @@ class OtherActionDialog(Dialog):
                 edit = QLineEdit("0", objectName=f"otherActionMouse_{name}")
                 inputs[name] = edit
                 grid.addWidget(edit, 1, column)
+                error = QLabel(tr("要在 {low} 到 {high} 之间").format(low=low, high=high),
+                               objectName=f"otherActionMouseError_{name}")
+                error.setProperty("tone", "warning")
+                error.setWordWrap(True)
+                error.hide()
+                errors[name] = error
+                grid.addWidget(error, 2, column)
             return holder
 
         pages.addWidget(pair((("x", "往右（负数往左）"), ("y", "往下（负数往上）"))))
         pages.addWidget(pair((("wheel", "往上滚（负数往下）"), ("pan", "往右滚（负数往左）"))))
         box.addWidget(pages)
-        error = QLabel(objectName="otherActionMouseError")
-        error.setProperty("tone", "warning")
-        error.hide()
-        box.addWidget(error)
         box.addWidget(_caption(tr("按一下移动多少，范围 {low} 到 {high}。").format(low=low, high=high)))
         if "x" in inputs:
             inputs["x"].setText("20")
@@ -500,7 +577,8 @@ class OtherActionDialog(Dialog):
             # The schema wants all five fields; the ones this kind does not use are 0.
             action: dict[str, Any] = {"type": "mouse", "button": 0, "x": 0, "y": 0, "wheel": 0, "pan": 0}
             if kind == "click":
-                error.hide()
+                for error in errors.values():
+                    error.hide()
                 button = clicks.checkedId()
                 self._set_pending({**action, "button": button} if button > 0 else None)
                 return
@@ -516,11 +594,10 @@ class OtherActionDialog(Dialog):
                 edit.setProperty("invalid", wrong)
                 edit.style().unpolish(edit)
                 edit.style().polish(edit)
+                errors[name].setVisible(wrong)
                 bad = bad or wrong
                 if not wrong:
                     action[name] = value
-            error.setText(tr("要在 {low} 到 {high} 之间").format(low=low, high=high))
-            error.setVisible(bad)
             self._set_pending(None if bad or not any(action[name] for name in names) else action)
 
         segment.valueChanged.connect(update)
@@ -711,8 +788,9 @@ class OtherActionDialog(Dialog):
             group[usage] = chip
             right_row.append(chip)
         right_holder = _flow(right_row, 4)
-        right_holder.setVisible(any(usage in held for usage, _ in RIGHT_MODIFIERS))
-        split.setChecked(right_holder.isVisible())
+        right_held = any(usage in held for usage, _ in RIGHT_MODIFIERS)
+        set_shown(right_holder, right_held)   # not in the dialog yet: no window of its own
+        split.setChecked(right_held)
         split.toggled.connect(right_holder.setVisible)
         split.toggled.connect(lambda _on: self._refit())
         box.addWidget(split, 0, Qt.AlignmentFlag.AlignLeft)

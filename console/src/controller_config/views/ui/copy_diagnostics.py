@@ -32,10 +32,18 @@ BUTTON_TEXT = "复制诊断信息"
 COPIED_TEXT = "诊断信息已复制，可以粘贴给客服"
 BANNER_KEY = "copy-diagnostics"
 
-# The self-help prompt's contract (用户自助诊断提示词-通用版.md). Bump the format to
-# v2 when a field changes, and change the prompt's field notes with it.
+# The self-help prompt's contract (用户自助诊断提示词-通用版.md; diag-v2 keeps v1's
+# block). Bump the format to v2 when a field changes, and change the prompt's field
+# notes with it. diag-v2 finds the block by BLOCK_START's "--- BORING Console" head,
+# BLOCK_END and the format line, so the markers stay as they are in every language.
 PROMPT_PLACEHOLDER = "[[BORING_CONSOLE_DIAGNOSTICS]]"
 PROMPT_WITHOUT_CONSOLE = "（未带上 Console 诊断信息）"
+# diag-v2 section 一: the sentence for "no block", one per prompt language.
+PROMPT_WITHOUT_CONSOLE_BY_LANGUAGE = {
+    "zh_CN": PROMPT_WITHOUT_CONSOLE,
+    "en_US": "(Console diagnostics not included)",
+    "ja_JP": "（Console の診断情報は含まれていません）",
+}
 PROMPT_DIAG_FORMAT = "boring-prompt-diag-v1"
 BLOCK_START = "--- BORING Console 诊断（自动填入）---"
 BLOCK_END = "--- 诊断结束 ---"
@@ -86,9 +94,9 @@ def console_diagnostics_block(
     return text
 
 
-def fill_prompt(prompt: str, block: str | None) -> str:
-    """Put `block` where the prompt's placeholder line is (or say it is missing)."""
-    filler = block if block else PROMPT_WITHOUT_CONSOLE
+def fill_prompt(prompt: str, block: str | None, *, missing: str = PROMPT_WITHOUT_CONSOLE) -> str:
+    """Put `block` where the prompt's placeholder line is (or `missing` when there is none)."""
+    filler = block if block else missing
     return "\n".join(filler if line.strip() == PROMPT_PLACEHOLDER else line for line in prompt.split("\n"))
 
 

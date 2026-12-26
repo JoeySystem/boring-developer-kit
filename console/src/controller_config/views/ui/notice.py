@@ -26,6 +26,11 @@ Replaces every QMessageBox (the designer, design decision and 弹窗改横幅盘
         The same with named options, for questions whose buttons are not the
         standard ones. Returns the chosen key.
 
+    details(parent, title, rows)
+        Read-only "label  value" rows in two columns (设备技术详情): labels are
+        translated, values are shown as they are; a long value with no spaces
+        (a digest) is shortened in the middle and kept whole in its tooltip.
+
 Which call is which was judged by one question (the designer's rule): would a user
 who missed it think the thing was done, or leave the device in a wrong state?
 Tests replace `alert`, `ask` and `choose` here; all modal paths go through
@@ -34,7 +39,8 @@ Tests replace `alert`, `ask` and `choose` here; all modal paths go through
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QMessageBox, QWidget
+from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLabel, QMessageBox,
+                               QPlainTextEdit, QWidget)
 
 from controller_config.i18n import translate_ui_text as tr
 from controller_config.views.ui.dialog import BUTTON_GAP, LARGE, MEDIUM, PADDING, SMALL, XLARGE, Dialog
@@ -125,6 +131,62 @@ def alert(parent: QWidget | None, title: str, text: str, *, kind: str = "error",
     dialog = Dialog(parent, title, width=_width_for(text), object_name=object_name)
     mark = StatusIcon("error", size=20) if kind == "error" else None
     dialog.body_layout().addWidget(_message_row(text, mark))
+    if dialog.close_button is not None:
+        dialog.close_button.setDefault(True)
+        dialog.close_button.setFocus()
+    _run(dialog)
+
+
+# A value longer than this with no space in it (a digest) is cut in the middle.
+_DETAIL_VALUE_LIMIT = 28
+
+
+def _detail_value(value: str) -> QLabel:
+    label = QLabel(objectName="boringDetailValue")
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    if len(value) > _DETAIL_VALUE_LIMIT and " " not in value:
+        label.setText(f"{value[:12]}…{value[-10:]}")
+        label.setToolTip(value)
+    else:
+        label.setText(value)
+        label.setWordWrap(True)
+    return label
+
+
+def details(parent: QWidget | None, title: str, rows: list[tuple[str, str]], *,
+            object_name: str = "boringDetails") -> None:
+    """Read-only rows of (label, value); closes with the round button, Esc or Enter."""
+    dialog = Dialog(parent, title, width=MEDIUM, object_name=object_name)
+    grid_holder = QWidget()
+    grid = QGridLayout(grid_holder)
+    grid.setContentsMargins(0, 0, 0, 0)
+    grid.setHorizontalSpacing(16)
+    grid.setVerticalSpacing(6)
+    for row, (name, value) in enumerate(rows):
+        label = QLabel(tr(name), objectName="boringDetailLabel")
+        label.setProperty("tone", "secondary")
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        grid.addWidget(label, row, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        grid.addWidget(_detail_value(value), row, 1, Qt.AlignmentFlag.AlignTop)
+    grid.setColumnStretch(1, 1)
+    dialog.body_layout().addWidget(grid_holder)
+    if dialog.close_button is not None:
+        dialog.close_button.setDefault(True)
+        dialog.close_button.setFocus()
+    _run(dialog)
+
+
+def document(parent: QWidget | None, title: str, text: str, *,
+             object_name: str = "boringDocument") -> None:
+    """A long read-only text (a licence) that scrolls inside the dialog shell.
+    The text is shown as given: it is not translated."""
+    dialog = Dialog(parent, title, width=LARGE, object_name=object_name)
+    body = QPlainTextEdit(objectName="boringDocumentText")
+    body.setReadOnly(True)
+    body.setPlainText(text)
+    body.setMinimumHeight(320)
+    dialog.body_layout().addWidget(body)
     if dialog.close_button is not None:
         dialog.close_button.setDefault(True)
         dialog.close_button.setFocus()

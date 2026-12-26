@@ -696,7 +696,7 @@ class DesktopAgentHub(QObject):
         elif not self.supported:
             self.message = "当前固件不支持桌面 App 状态灯，请升级固件"
         elif not self._normal:
-            self.message = "设备不在普通模式，桌面 App 状态灯暂停"
+            self.message = "设备不在 BORING 模式，桌面 App 状态灯暂停"
         elif self._paused:
             self.message = "设备维护期间暂停桌面 App 状态灯"
         elif self._retry_at is not None:

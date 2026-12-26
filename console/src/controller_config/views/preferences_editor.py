@@ -51,7 +51,20 @@ from controller_config.views.ui import (
     Dialog,
     DotMatrixSlider,
     SegmentedControl,
+    dialog_button_bar,
 )
+from controller_config.views.ui.dot_number_field import DotNumberField
+from controller_config.views.ui.notice_block import NoticeBlock
+from controller_config.views.ui.visibility import set_shown
+
+
+# Messages that mean something did not work: the orange-triangle block, not the grey one.
+_BLE_NAME_TROUBLE = frozenset({
+    "保存结果待确认，请重新读取或重连",
+    "设备读回名称与待保存名称不一致，输入已保留",
+    "名称读取失败，输入已保留",
+    "名称保存失败，输入已保留",
+})
 
 
 class BleNameEditor(QWidget):
@@ -82,9 +95,18 @@ class BleNameEditor(QWidget):
         self.counter.setProperty(SKIP_TRANSLATION_PROPERTY, True)
         self.counter.hide()
         layout.addWidget(self.counter)
+        # The 4 lines about the name sit right under the field, each in a rounded
+        # block, not loose near the buttons (design decision A6, -27-03 第一节第 4 条).
         self.validation = QLabel(objectName="bleNameValidation")
-        self.validation.setWordWrap(True)
-        layout.addWidget(self.validation)
+        self.restart = QLabel(objectName="bleNameRestart")
+        self.reason = QLabel(objectName="bleNameBlockReason")
+        self.message = QLabel(objectName="bleNameMessage")
+        self.validation_block = NoticeBlock(self.validation, "warning")
+        self.message_block = NoticeBlock(self.message, "info")
+        self.reason_block = NoticeBlock(self.reason, "info")
+        self.restart_block = NoticeBlock(self.restart, "info")
+        for block in (self.validation_block, self.message_block, self.reason_block, self.restart_block):
+            layout.addWidget(block)
         form = QFormLayout()
         self.saved = QLabel(objectName="bleNameSaved")
         self.active = QLabel(objectName="bleNameActive")
@@ -98,20 +120,11 @@ class BleNameEditor(QWidget):
             form.addRow(caption, value)
             self._name_value_rows.append((caption, value))
         layout.addLayout(form)
-        self.restart = QLabel(objectName="bleNameRestart")
-        self.restart.setWordWrap(True)
-        layout.addWidget(self.restart)
-        self.reason = QLabel(objectName="bleNameBlockReason")
-        self.reason.setWordWrap(True)
-        layout.addWidget(self.reason)
-        self.message = QLabel(objectName="bleNameMessage")
-        self.message.setWordWrap(True)
-        layout.addWidget(self.message)
         self.name_help_toggle = QPushButton(objectName="bleNameHelpToggle")
         self.name_help_toggle.setProperty("buttonRole", "secondary")
         self.name_help_toggle.setCheckable(True)
         set_translatable_text(self.name_help_toggle, "电脑仍显示旧名称？")
-        layout.addWidget(self.name_help_toggle)
+        layout.addWidget(self.name_help_toggle, alignment=Qt.AlignLeft)  # a disclosure, as wide as its text
         self.name_help = QLabel(objectName="bleNameHelp")
         self.name_help.setWordWrap(True)
         set_translatable_text(self.name_help, "先确认新名称已生效，再重新打开电脑的蓝牙设置。Mac 请退出并重新打开“系统设置”。旧条目不代表设备仍在线，无需为改名删除配对。")
@@ -127,9 +140,8 @@ class BleNameEditor(QWidget):
         set_translatable_text(self.technical_toggle, "更多信息")
         self.technical_toggle.setCheckable(True)
         self.technical_toggle.toggled.connect(self.technical.setVisible)
-        layout.addWidget(self.technical_toggle)
+        layout.addWidget(self.technical_toggle, alignment=Qt.AlignLeft)
         layout.addWidget(self.technical)
-        actions = QHBoxLayout()
         self.save_button = QPushButton(objectName="saveBleName")
         self.default_button = QPushButton(objectName="restoreBleName")
         self.save_button.setProperty("buttonRole", "primary")
@@ -138,9 +150,9 @@ class BleNameEditor(QWidget):
         self.default_button.clicked.connect(
             lambda _checked=False: self._invoke("restore_default")
         )
-        actions.addWidget(self.save_button, 1)
-        actions.addWidget(self.default_button)
-        layout.addLayout(actions)
+        # Closing actions: a dialog moves them into its bottom row, beside ✕.
+        self.dialog_buttons = dialog_button_bar(self.default_button, self.save_button)
+        layout.addWidget(self.dialog_buttons)
         self.name_input.textEdited.connect(self._edit)
         self._session.changed.connect(self._session_changed)
         self._vm.changed.connect(self.refresh)
@@ -201,6 +213,7 @@ class BleNameEditor(QWidget):
         if message == reason:
             message = ""
         set_translatable_text(self.message, message)
+        self.message_block.set_tone("warning" if message in _BLE_NAME_TROUBLE or self._local_error else "info")
         self.message.setVisible(bool(self.message.text()))
         self.name_help_toggle.setVisible(bool(result) and session.supported)
         self.name_help.setVisible(
@@ -335,10 +348,11 @@ def _row(*items: object, spacing: int = 8) -> QHBoxLayout:
         elif isinstance(item, int):
             row.addSpacing(item)
         else:
-            # Add first, then show: a widget shown before it has a parent
-            # would open as its own window and hide again when re-parented.
+            # Re-placed widgets were hidden by _clear(). The row has no widget yet, so
+            # addWidget gives new ones no parent: show() would open each as its own
+            # window until the row is put in a tile.
             row.addWidget(item, 0, Qt.AlignmentFlag.AlignVCenter)
-            item.show()
+            set_shown(item, True)
     return row
 
 
@@ -787,7 +801,7 @@ class PreferencesEditor(SettingsWall):
         self._color_row.setVisible(bool(self._light_buttons))
         self.lighting_changed.connect(self._show_lighting)
         if self._agent_status_control_ids:
-            note = _name("不带键号的 6 颗是状态灯，由 Codex 自动控制。", "wallTileNote")
+            note = _name("不带键号的 6 颗是状态灯，显示 Codex 和桌面 AI 的对话状态；想留几颗给 Codex，到 设置 → AI 状态灯 里点选。", "wallTileNote")
             note.setWordWrap(True)
             box.addWidget(note)
 
@@ -796,7 +810,7 @@ class PreferencesEditor(SettingsWall):
             set_translatable_accessible_name(self._lighting_enabled, "启用灯光")
             self._lighting_enabled.setChecked(self._original_lighting_enabled)
             self._lighting_enabled.toggled.connect(self._emit_lighting_changed)
-            self._lighting_brightness = QSpinBox(objectName="lightingBrightness")
+            self._lighting_brightness = DotNumberField(objectName="lightingBrightness")
             brightness_range = self._rules.lighting_brightness
             self._lighting_brightness.setRange(brightness_range.minimum, brightness_range.maximum)
             self._lighting_brightness.setSuffix(" %")
@@ -953,7 +967,7 @@ class PreferencesEditor(SettingsWall):
         self._haptic_help_button.clicked.connect(self._show_haptic_help)
 
         if self._haptic_levels is None:
-            self._haptic_strength = QSpinBox(objectName="hapticStrength")
+            self._haptic_strength = DotNumberField(objectName="hapticStrength")
             strength_range = self._rules.haptic_strength
             self._haptic_strength.setRange(strength_range.minimum, strength_range.maximum)
             self._haptic_strength.setSuffix(" %")
@@ -980,7 +994,7 @@ class PreferencesEditor(SettingsWall):
             self._haptic_strength.valueChanged.connect(self._select_haptic_level)
             self._haptic_strength_control = self._haptic_strength
 
-        self._haptic_duration = QSpinBox(objectName="hapticDuration")
+        self._haptic_duration = DotNumberField(objectName="hapticDuration")
         duration_range = self._rules.haptic_duration_ms
         self._haptic_duration.setRange(duration_range.minimum, duration_range.maximum)
         self._haptic_duration.setSuffix(" ms")
@@ -1091,33 +1105,12 @@ class PreferencesEditor(SettingsWall):
             checkbox.setEnabled(enabled)
 
     @staticmethod
-    def _slider_and_value(value: QSpinBox) -> QWidget:
-        """A dot bar with its value written beside it; the spin box stays as the model."""
-        row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(10)
-        slider = DotMatrixSlider(Qt.Orientation.Horizontal, objectName=f"{value.objectName()}Slider")
-        slider.setRange(value.minimum(), value.maximum())
-        slider.setValue(value.value())
-        slider.setAccessibleName(value.objectName())
-        slider.valueChanged.connect(value.setValue)
-        value.valueChanged.connect(slider.setValue)
-        shown = QLabel(objectName=f"{value.objectName()}Value")
-        shown.setProperty("valuePill", True)
-        shown.setProperty(SKIP_TRANSLATION_PROPERTY, True)
-        shown.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        def show_value(number: int) -> None:
-            shown.setText(f"{number}{value.suffix()}")
-
-        value.valueChanged.connect(show_value)
-        show_value(value.value())
-        layout.addWidget(slider, 1)
-        layout.addWidget(shown)
-        layout.addWidget(value)
-        value.hide()
-        return row
+    def _slider_and_value(value: DotNumberField) -> QWidget:
+        """The number box with its dot bar: drag the bar, click the
+        number to type it, or use the keys and the wheel. The bar keeps the old "…Slider" name."""
+        value.bar().setObjectName(f"{value.objectName()}Slider")
+        value.bar().setAccessibleName(value.objectName())
+        return value
 
     # -- 屏幕图标 (2 × 1, opens a dialog) ---------------------------------------
 
@@ -1192,6 +1185,7 @@ class PreferencesEditor(SettingsWall):
                 device_supported=self._features.get("custom_home_icon") is True,
             )
             home_layout.addWidget(icon_editor)
+            dialog.adopt_row(icon_editor.dialog_buttons)  # beside ✕
             glyphs = QWidget(objectName="screenGlyphOptions")
             glyph_layout = QVBoxLayout(glyphs)
             glyph_layout.setContentsMargins(0, 0, 0, 0)
@@ -1202,6 +1196,7 @@ class PreferencesEditor(SettingsWall):
 
             def show_page(page: str) -> None:
                 home.setVisible(page == "home")
+                icon_editor.dialog_buttons.setVisible(page == "home")
                 glyphs.setVisible(page == "glyphs")
                 if page == "glyphs" and not opened:
                     opened.append(True)

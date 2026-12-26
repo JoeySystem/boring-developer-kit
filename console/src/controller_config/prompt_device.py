@@ -310,7 +310,7 @@ class PromptDeviceSession(QObject):
             raise PromptLibraryError("提示词设备操作尚未完成")
         self._event_timer.stop()
         self._reset_operation_context()
-        self._pause_listener_for_device_operation("正在读取提示词库")
+        self._pause_listener_for_device_operation("读取提示词库")
         self._read_prompt_ids.clear()
         self._set_status(PromptDeviceState.READING, "正在读取设备提示词列表")
         self._execute_after_event_poll(get_prompt_list_command())
@@ -325,7 +325,7 @@ class PromptDeviceSession(QObject):
         self._event_timer.stop()
         self._write_prompt_id = prompt_id
         self._read_prompt_ids.discard(prompt_id)
-        self._pause_listener_for_device_operation("正在写入提示词")
+        self._pause_listener_for_device_operation("写入提示词")
         self._set_status(
             PromptDeviceState.WRITING,
             f"正在写入提示词槽位 {prompt_id}；完成后会立即读回确认",
@@ -341,7 +341,7 @@ class PromptDeviceSession(QObject):
         self._event_timer.stop()
         self._delete_prompt_id = prompt_id
         self._read_prompt_ids.discard(prompt_id)
-        self._pause_listener_for_device_operation("正在删除提示词")
+        self._pause_listener_for_device_operation("删除提示词")
         self._set_status(
             PromptDeviceState.DELETING,
             f"正在删除设备提示词槽位 {prompt_id}；完成后会重新读取列表确认",

@@ -33,9 +33,10 @@ def test_release_summary_keeps_builds_distinct_and_details_optional(session, qtb
     assert focus is not None
     assert current in focus.findChildren(QLabel)
     assert target in focus.findChildren(QLabel)
-    assert current.text() == '0.3.0-alpha.1'
-    assert window.findChild(QLabel, 'firmwareCurrentBuild').text() == '20260912.04'
-    assert '20260912.05' in target.text()
+    # the version name always carries its build date (old and new were both 0.3.0-alpha.1).
+    assert current.text() == '0.3.0-alpha.1 · 2026-09-12 #4'   # design decision: year-month-day
+    assert window.findChild(QLabel, 'firmwareCurrentBuild') is None   # no second line repeating it
+    assert '2026-09-12 #5' in target.text()
     assert '测试版' not in target.text() and 'sample' not in target.text()
     assert 'git_dirty' not in target.text() and '-gabc' not in target.text()
     assert notes not in target.text() and target.textFormat() == Qt.PlainText

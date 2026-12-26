@@ -14,7 +14,7 @@ def test_v4_cards_are_opaque_and_render_without_mutating_children(qapp, role):
     card = V4Card(role=role, dots=True)
     card.resize(300, 180)
     image = card.grab().toImage()
-    expected = V4_TOKENS["focus"] if role == "focus" else "#242320" if role == "widget" else V4_TOKENS["baseDark"]
+    expected = V4_TOKENS["card"]  # one card background for every role
     # Sample below the decorative dot fade, in logical coordinates on Retina too.
     ratio = image.devicePixelRatio()
     colour = image.pixelColor(round(card.width() / 2 * ratio), round((card.height() - 25) * ratio))

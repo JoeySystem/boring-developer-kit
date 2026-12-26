@@ -27,6 +27,31 @@ from controller_config.protocol.contract import Contract
 MAX_REMOTE_MANIFEST_BYTES = 64 * 1024
 
 
+_BUILD_DATE = re.compile(r"(\d{4})(\d{2})(\d{2})(?:\.(\d+))?")
+
+
+def firmware_version_label(version: object, build_id: object = None) -> str:
+    """How Console names a firmware build: "0.3.0-alpha.1 · 2026-11-23".
+
+    The version alone stays the same across daily builds (0.3.0 on
+    Windows: old and new both read 0.3.0-alpha.1), so the build's date goes
+    with it, written year-month-day. A second build on the same
+    day ("20261123.02") reads "2026-11-23 #2". A build ID that is not a date
+    is shown as it is; the "-g<commit>" part stays in details.
+    """
+    text = str(version) if version not in (None, "") else "—"
+    build = str(build_id or "").split("-g", 1)[0].strip()
+    if not build or text == "—":
+        return text
+    date = _BUILD_DATE.fullmatch(build)
+    if date is not None:
+        year, month, day, number = date.groups()
+        build = f"{year}-{month}-{day}"
+        if number is not None and int(number) > 1:
+            build += f" #{int(number)}"
+    return f"{text} · {build}"
+
+
 def default_firmware_source() -> dict[str, str]:
     """Packaged source for ordinary double-click startup."""
     return json.loads(files("controller_config.assets").joinpath("firmware-source.json").read_text(encoding="utf-8"))

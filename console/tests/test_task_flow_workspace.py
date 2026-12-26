@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QLabel, QLineEdit, QMenu, QPushButton, QWidget
 
+from controller_config.views.ui.menu import Menu
 from controller_config.models import AppState
 from controller_config.transactions import ConfigTransactionState
 from controller_config.firmware_update import FirmwareUpdateState
@@ -34,7 +35,7 @@ def test_keyboard_flip_targets_configuration_without_switching_device(session, q
             break
         qtbot.keyClick(_stage(window), key)
     assert window._configuration_mode == mode
-    assert _stage(window).state().word == mode.upper()
+    assert _stage(window).state().word == {"normal": "BORING", "codex": "CODEX"}[mode]
     assert vm.model.snapshot.status == snapshot.status
     assert vm.draft.config == before and not device_writes(gateway)
 
@@ -95,11 +96,11 @@ def test_fixed_mode_status_and_ai_profile_entry_are_not_editable_claims(session,
     shown = []
     import controller_config.views.main_window as main_window_module
 
-    class RecordingMenu(QMenu):   # PySide6 ignores QMenu.exec patched on the class itself
+    class RecordingMenu(Menu):   # PySide6 ignores Menu.exec patched on the class itself
         def exec(self, *_args, **_kwargs):  # noqa: A003 - Qt's name
             shown.append(self)
 
-    monkeypatch.setattr(main_window_module, "QMenu", RecordingMenu)
+    monkeypatch.setattr(main_window_module, "Menu", RecordingMenu)
     overview.new_requested.emit(new)
     assert len(shown) == 1 and shown[0].objectName() == "modeNewScreenMenu"
     assert shown[0].findChild(QMenu, "modeAiTemplateMenu") is not None
@@ -152,9 +153,9 @@ def test_connection_details_are_secondary_but_remain_available(session, monkeypa
     window._select_settings_section("device")
     assert window.findChild(QLabel, "deviceLinkState").text()
     shown = []
-    monkeypatch.setattr(notice, "alert", lambda _parent, _title, text, **_kw: shown.append(text))
+    monkeypatch.setattr(notice, "details", lambda _parent, _title, rows, **_kw: shown.append(rows))
     window.findChild(QPushButton, "deviceDetailsToggle").click()
-    assert len(shown) == 1 and shown[0]
+    assert len(shown) == 1 and dict(shown[0])["序列号"]
     assert not device_writes(gateway)
 
 
@@ -163,7 +164,7 @@ def test_all_save_summary_names_modes_and_preserves_other_drafts(session, monkey
     vm.set_mapping(0, "key.9", "我的软件", {"type": "key", "usage": 14})
     vm.set_codex_voice(0, {"type": "key", "usage": 104})
     summary = "\n".join(window._draft_change_summary())
-    assert "普通" in summary and "9" in summary and "Codex" in summary
+    assert "BORING" in summary and "9" in summary and "Codex" in summary
     assert "我的软件" in summary
     assert "config.profiles" not in summary
     assert vm.draft.is_dirty and not device_writes(gateway)
@@ -232,8 +233,6 @@ def test_summary_button_and_menu_ignore_qt_checked_argument(session, monkeypatch
     monkeypatch.setattr(editor, "action", lambda: (_ for _ in ()).throw(ValueError("输入未完成")))
     shown = []
     monkeypatch.setattr(notice, "alert", lambda _parent, _title, text, **_kw: shown.append(text))
-    pending = _stage(window).bar.pending
-    assert pending.isVisible()
-    pending.click()   # 查看本地更改 lives only on the bar's "N 处没保存 ›" now
+    window._show_draft_changes()
     assert len(shown) == 1 and all("输入尚未完成" in text for text in shown)
     assert not device_writes(gateway)

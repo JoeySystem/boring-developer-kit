@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from controller_config.views.ui.menu import Menu
 from controller_config.views.prompt_library_editor import PromptLibraryEditor
 from controller_config.views.mode_page import ModeStage
 from controller_config.actions import action_definitions
@@ -281,7 +282,7 @@ def test_function_key_lighting_copy_is_available_in_english(qapp, tmp_path) -> N
 
     manager.set_language("ja_JP")
     assert translate_ui_text("功能键 8") == "機能キー 8"
-    assert translate_ui_text("状态灯键 1") == "ステータスライトキー 1"
+    assert translate_ui_text("状态灯键 1") == "ステータスキー 1"
     assert "機能キーをクリック" in translate_ui_text(
         "每颗功能键灯可以单独设置 RGB；设为 0, 0, 0 可关闭该键灯。"
     )
@@ -597,11 +598,11 @@ def test_window_switches_between_english_and_chinese_without_translating_profile
     opened = []
     import controller_config.views.main_window as main_window_module
 
-    class RecordingMenu(QMenu):   # PySide6 ignores QMenu.exec patched on the class itself
+    class RecordingMenu(Menu):   # PySide6 ignores Menu.exec patched on the class itself
         def exec(self, *_args, **_kwargs):  # noqa: A003 - Qt's name
             opened.append(self)
 
-    monkeypatch.setattr(main_window_module, "QMenu", RecordingMenu)
+    monkeypatch.setattr(main_window_module, "Menu", RecordingMenu)
     overview.new_requested.emit(overview.cards[-1])
     create_profile = opened[-1].findChild(QAction, "createProfileAction")
     assert create_profile is not None

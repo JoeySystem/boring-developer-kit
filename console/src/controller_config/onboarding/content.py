@@ -20,8 +20,8 @@ ONBOARDING_STEPS = (
     Step(
         ("打开 MIST", "Turn on MIST"),
         (
-            "长按旋钮，等屏幕亮起后松手。新设备第一次开机，屏幕会先出现 MAC／WIN，转旋钮选你的电脑系统，按下确认。",
-            "Hold the knob until the screen lights up, then release. On a new MIST's first start, the screen shows MAC / WIN first: turn the knob to pick your computer's system, then press to confirm.",
+            "长按旋钮，等屏幕亮起后松手。新设备第一次开机会直接让你选电脑系统：转旋钮选 Mac 或 Windows（Linux 选 Windows），短按旋钮确认。以后开机会先放一段开机动画。",
+            "Hold the knob until the screen lights up, then release. A new MIST first asks for your computer's system: turn the knob to pick Mac or Windows (choose Windows for Linux), then press the knob briefly to confirm. Later starts play a short boot animation first.",
         ),
         "power-on",
         ("屏幕亮了，继续", "Continue"),
@@ -101,6 +101,23 @@ ONBOARDING_STEPS = (
             "If you lose your place, hold the rightmost function key in the screen's row to return home.",
         ),
     ),
+    # 遇到问题时去哪找「让你的 AI 先帮忙查」（自助诊断提示词）:
+    # 选把入口放在「设置 › 通用」, 并要引导里加一整页告诉用户. The clip is line art of the
+    # Console window, drawn by tools/build_diagnosis_guide_clip.py.
+    Step(
+        ("遇到问题时", "When something goes wrong"),
+        (
+            "打开「设置 › 通用 › 遇到问题」，让你电脑上的 AI 先帮忙查一遍，写一份报告。",
+            "Open Settings › General › Having trouble? and let the AI on your computer check first and write a report.",
+        ),
+        "diagnosis-entry",
+        ("继续", "Continue"),
+        ("AI 会做什么？", "What will the AI do?"),
+        (
+            "它只看、不改任何设置，也不上传；查完在桌面写一份报告，你看过再决定要不要发给我们。它帮我们更快弄清问题，不保证能直接修好。",
+            "It only looks: it changes no settings and uploads nothing. It saves a report on your desktop; read it, then decide whether to send it to us. It helps us understand the problem faster, but can't promise a fix.",
+        ),
+    ),
     Step(
         ("准备好了", "You're ready"),
         (
@@ -140,13 +157,9 @@ CUES = {
     "power-on": [
         (0, "hand-tap", "按住旋钮约 6 秒", "Hold the knob for about 6 s"),
         (6300, "sun", "屏幕亮起，松开旋钮", "Screen on. Release the knob."),
-        (10650, "check", "开机完成", "Ready"),
-        (
-            11500,
-            "arrows-clockwise",
-            "第一次开机：转旋钮选电脑系统，按下确认",
-            "First start: turn to pick your computer's system, press to confirm",
-        ),
+        (7000, "arrows-clockwise", "转旋钮选电脑系统", "Turn the knob to pick your computer's system"),
+        (8300, "hand-tap", "短按旋钮确认", "Press the knob briefly to confirm"),
+        (9000, "check", "开机完成", "Ready"),
     ],
     "function-open": [
         (0, "hand-tap", "按住右上角功能键", "Hold the function key"),
@@ -199,6 +212,12 @@ CUES = {
         (4300, "check", "插到底即可", "Push the connector fully in"),
     ],
     "ready": [(0, "check", "可以开始使用了", "Ready to use")],
+    # tools/build_diagnosis_guide_clip.py: SETTINGS_AT, GENERAL_AT, TILE_AT
+    "diagnosis-entry": [
+        (0, "hand-tap", "打开设置", "Open Settings"),
+        (2000, "hand-tap", "选「通用」", "Choose General"),
+        (3400, "question", "遇到问题时，点这里", "When something's wrong, open this"),
+    ],
 }
 
 

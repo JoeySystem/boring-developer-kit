@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from controller_config.views.ui import notice
-from controller_config.i18n import SKIP_TRANSLATION_PROPERTY, LanguageManager, set_translatable_text
+from controller_config.i18n import SKIP_TRANSLATION_PROPERTY, LanguageManager, set_translatable_text, translate_ui_text
 from controller_config.joystick_calibration import CalibrationState, CalibrationTransaction
 from controller_config.models import AppState, ScreenModel
 from controller_config.viewmodels.main import MainViewModel
@@ -158,8 +158,8 @@ class CalibrationPage:
         message = _note(transaction.message, "calibrationMessage", lines=2)
         live.box.addWidget(message)
         technical = _note(transaction.technical, "calibrationTechnical", lines=2)
-        technical.setVisible(bool(transaction.technical))
         live.box.addWidget(technical)
+        technical.setVisible(bool(transaction.technical))   # after addWidget
         live.spacer()
 
         # 进度条点阵样式 定稿 v1: each reading is one row of orange dots,
@@ -368,7 +368,7 @@ def _calibration_endpoint_text(transaction: CalibrationTransaction) -> str:
     else:
         status = "请沿四向拨动，并在拨动后松手回中"
     return (
-        f"{status}\n"
+        f"{translate_ui_text(status)}\n"
         f"X  {transaction.minimum_x} / {transaction.center_x} / {transaction.maximum_x}\n"
         f"Y  {transaction.minimum_y} / {transaction.center_y} / {transaction.maximum_y}"
     )

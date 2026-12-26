@@ -1,6 +1,7 @@
 """Power V2 voice selection, explicit save, and device readback."""
 
 import copy
+import re
 from dataclasses import replace
 
 import pytest
@@ -50,7 +51,7 @@ def test_legacy_modes_are_shown_without_choosing_one(qtbot, contract):
     ]}
     choices = legacy_voice_choices(existing)
     assert len(choices) == 4
-    assert any("Normal" in label for label, _ in choices)
+    assert any("BORING" in label for label, _ in choices)
     assert any("Codex" in label for label, _ in choices)
     assert len({str(action) for _, action in choices}) == 4
     dialog.legacy.setCurrentIndex(1)
@@ -207,7 +208,9 @@ def test_b01_macos_doubao_preset_and_wechat_f13(qtbot, contract):
     qtbot.addWidget(dialog)
     dialog.show()
     dialog.provider.setCurrentIndex(dialog.provider.findData("wechat"))
-    assert dialog.candidate() == VOICE_ACTION
+    # WeChat input method keeps its own F13, not the generic default.
+    assert dialog.candidate() == {"type": "key_gesture", "usage": 104, "double_usage": 40}
+    assert dialog.candidate() != VOICE_ACTION
     assert not dialog.advanced_panel.isVisible() and not dialog.setup_hint.isVisible()
     assert dialog.save.isEnabled() and not gateway.commands
     dialog.provider.setCurrentIndex(dialog.provider.findData("doubao"))
@@ -268,7 +271,7 @@ def test_b01_voice_modules_have_no_hard_coded_platform() -> None:
 
 
 @pytest.mark.parametrize("value,expected,offers_profile", [
-    ({"type": "key_gesture", "usage": 104, "double_usage": 40}, "Normal／Codex 共用", False),
+    ({"type": "key_gesture", "usage": 104, "double_usage": 40}, "BORING／Codex 共用", False),
     (None, "当前 Profile", True),
     ("broken", "无法识别", False),
 ])
@@ -360,3 +363,20 @@ def test_b06_settings_button_follows_bundle_lookup(qtbot, contract, tmp_path):
             assert "输入法菜单" in dialog.setup_hint.text()
         dialog.close()
         vm.shutdown()
+
+
+def test_texts_set_after_the_dialog_opens_follow_the_interface_language(qtbot, qapp, contract):
+    """英日文第 7 处: the status, send method and setup lines are set after show, so they are translated in code."""
+    previous = qapp.property("boringUiLanguage")
+    qapp.setProperty("boringUiLanguage", "en_US")
+    try:
+        vm, _, _ = _ready_vm(contract)
+        dialog = GlobalVoiceDialog(vm, platform="macos")
+        qtbot.addWidget(dialog)
+        dialog.provider.setCurrentIndex(dialog.provider.findData("doubao"))
+        texts = [dialog.status.text(), dialog.send_method.text(), dialog.quick_summary.text()]
+        assert all(texts) and not any(re.search(r"[一-鿿]", text) for text in texts), texts
+        dialog.close()
+        vm.shutdown()
+    finally:
+        qapp.setProperty("boringUiLanguage", previous)

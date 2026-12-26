@@ -5,9 +5,8 @@ the Mode page way:
 
 - Every key can be clicked, the six status-light keys too, and so can the
   knob ("encoder") and the joystick ("joystick").
-- Function keys carry what they do, in small text on the cap; a key with
-  nothing on it says so in a fainter ink. The Codex screen also writes on the
-  status-light keys (Agent 1-6).
+- Nothing is written on the caps ; what a key
+  does shows in the tooltip when the pointer rests on it (`set_labels`).
 - Status-light keys show the Agent state in the colours the draft paints
   (`set_status_colors`); without a device they are plain caps.
 - `paint_neighbour` draws a screen either side: the same device at 20%, no
@@ -23,49 +22,20 @@ import math
 from collections.abc import Iterable, Mapping
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPixmap, QRegion
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QGraphicsBlurEffect, QGraphicsPixmapItem, QGraphicsScene, QToolTip, QWidget
 
 from controller_config.i18n import translate_ui_text
 from controller_config.style import tokens
 from controller_config.views.ui.device_top_view import (
-    JOYSTICK_CENTER, JOYSTICK_DIAMETER, KEY_CENTERS, MARGIN, STATUS_KEYS, DeviceTopView, _font,
+    JOYSTICK_CENTER, JOYSTICK_DIAMETER, KEY_CENTERS, MARGIN, STATUS_KEYS, DeviceTopView,
 )
 
-LABEL_MM = 4.0              # label pixel size in millimetres of the drawn device (11 px at body 330)
-LABEL_INK = tokens.WALL_TEXT_ON_CREAM
-LABEL_UNSET_OPACITY = 0.45  # "未映射"
-LABEL_ON_COLOUR = tokens.WALL_TEXT_ON_CREAM
-LABELS_FROM = 220           # body width in px; smaller draws no text
 CHOOSABLE = (*KEY_CENTERS, "encoder", "joystick")
 
 
-def _is_wide(character: str) -> bool:
-    return ord(character) >= 0x2E80
-
-
-def _fit_label(text: str, width: float, size: int) -> tuple[str, QFont]:
-    """One line if it fits; CJK breaks into two short lines (新建 / 任务); Latin shrinks
-    down to 65% and then breaks at a space, never inside a word."""
-    font = _font()
-    font.setPixelSize(size)
-    if QFontMetricsF(font).horizontalAdvance(text) <= width:
-        return text, font
-    if any(_is_wide(character) for character in text) and " " not in text:
-        half = math.ceil(len(text) / 2)
-        return f"{text[:half]}\n{text[half:]}", font
-    for step in range(1, 8):   # down to 65%
-        font.setPixelSize(max(1, round(size * (1 - 0.05 * step))))
-        if QFontMetricsF(font).horizontalAdvance(text) <= width:
-            return text, font
-    if " " in text:
-        head, _, tail = text.partition(" ")
-        return f"{head}\n{tail}", font
-    return text, font
-
-
 class ModeDeviceView(DeviceTopView):
-    """Top view with labels, status colours and every control clickable."""
+    """Top view with status colours, every control clickable and what a key does in its tooltip."""
 
     control_chosen = Signal(str)
 
@@ -77,17 +47,21 @@ class ModeDeviceView(DeviceTopView):
         self._status: dict[str, str] = {}
         self._highlight: str | None = None   # "encoder" / "joystick" while chosen
         self._group: frozenset[str] = frozenset()   # all six status-light keys ring together (04)
-        self.labels_from = LABELS_FROM   # the 全部方案 thumbnails draw their labels smaller
+        self._attention: frozenset[str] = frozenset()   # rung to point at, e.g. Key 8's banner
 
     # -- what is drawn -------------------------------------------------------------
 
     def set_labels(self, labels: Mapping[str, str], *, unset: Iterable[str] = ()) -> None:
+        """What each key does, for its tooltip; never drawn on the cap. `unset` are the keys
+        with nothing on them ("未映射")."""
         self._labels = {key: str(text) for key, text in labels.items() if key in KEY_CENTERS and text}
         self._unset = {key for key in unset if key in KEY_CENTERS}
-        self.update()
 
     def labels(self) -> dict[str, str]:
         return dict(self._labels)
+
+    def unset(self) -> set[str]:
+        return set(self._unset)
 
     def set_status_colors(self, colors: Mapping[str, str | None]) -> None:
         self._status = {key: value for key, value in colors.items() if key in STATUS_KEYS and value}
@@ -103,12 +77,24 @@ class ModeDeviceView(DeviceTopView):
             self._highlight = control_id if control_id in {"encoder", "joystick"} else None
             self.set_selected(None)
 
+    def set_attention(self, keys: Iterable[str]) -> None:
+        """Ring these keys like the chosen one, without choosing them: the key 8
+        banner points at Key 8 while it asks (key 8 banner v1.1, design decision)."""
+        keys = frozenset(key for key in keys if key in KEY_CENTERS)
+        if keys != self._attention:
+            self._attention = keys
+            self.update()
+
+    def attention(self) -> set[str]:
+        return set(self._attention)
+
     def ringed(self) -> set[str]:
         """Keys drawn with the orange selection ring."""
-        return set(self._group) | ({self.selected()} if self.selected() else set())
+        return (set(self._group) | set(self._attention)
+                | ({self.selected()} if self.selected() else set()))
 
     def _paint_key(self, painter: QPainter, control_id: str, scale: float) -> None:
-        if control_id in self._group and control_id != self._selected:
+        if (control_id in self._group or control_id in self._attention) and control_id != self._selected:
             chosen, self._selected = self._selected, control_id   # draw it ringed like the chosen one
             try:
                 super()._paint_key(painter, control_id, scale)
@@ -228,22 +214,6 @@ class ModeDeviceView(DeviceTopView):
         if not getattr(self, "_painting_picture", False) and not self._page_resizing():
             self._resize_picture = None   # drawn as normal again: the next drag takes a new one
         super().paintEvent(event)
-        if self.body_width() < self.labels_from:
-            return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        base = max(1, round(LABEL_MM * self._scale()))
-        for control_id, text in self._labels.items():
-            face = self.key_rect(control_id).adjusted(3, 3, -3, -3)
-            ink = QColor(LABEL_ON_COLOUR if control_id in STATUS_KEYS else LABEL_INK)
-            if control_id in self._unset:
-                ink.setAlphaF(LABEL_UNSET_OPACITY)
-            painter.setPen(ink)
-            shown, font = _fit_label(translate_ui_text(text), face.width(), base)
-            painter.setFont(font)
-            painter.drawText(face, Qt.AlignmentFlag.AlignCenter, shown)
-        painter.end()
 
 
 _NEIGHBOUR_IMAGES: dict[int, QImage] = {}

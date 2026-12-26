@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import os
+import sys
 import time
 from collections import deque
 from dataclasses import replace
@@ -34,6 +35,7 @@ from controller_config.config_files import (
     export_config_package,
     load_config_package,
 )
+from controller_config.autosave import ConfigAutosave
 from controller_config.ble_name import BleNameSession
 from controller_config.normal_agent import NormalAgentSession
 from controller_config.drafts import LocalDraft
@@ -55,6 +57,7 @@ from controller_config.firmware_update import (
 from controller_config.firmware_origin import FirmwareReleaseHistory
 from controller_config.firmware_signature import FirmwareSignatureError
 from controller_config.firmware_release import (
+    firmware_version_label,
     release_is_newer,
     load_local_firmware_package,
     validate_minimum_app_version,
@@ -113,9 +116,14 @@ from controller_config.screen_icon_transfer import ScreenIconTransfer
 from controller_config.screen_glyph_transfer import ScreenGlyphTransfer
 from controller_config.viewmodels.connection_controller import ConnectionContext, ConnectionController
 from controller_config.viewmodels.firmware_update_controller import FirmwareUpdateController
+from controller_config.profile_labels import is_unchanged_factory_profile
 
 
 _DIAGNOSTIC_READY_TIMEOUT_MS = 2_000
+# The automatic 换成 Mac / Windows 按键: looked at this long after the
+# connection, and again while the device is busy, at most this many times.
+DEFAULT_KEYS_SETTLE_MS = 1_000
+DEFAULT_KEYS_LOOKS = 10
 _DIAGNOSTIC_CONFIRM_TIMEOUT_MS = 4_000
 
 
@@ -142,6 +150,11 @@ class DeviceGateway(Protocol):
 
 class MainViewModel(QObject):
     changed = Signal(object)
+    # 换成 Windows 按键 / 换成 macOS 按键 did not go through: the reason.
+    default_keys_failed = Signal(str)
+    # Connected with the other computer's untouched factory set on: switched by
+    # itself ("macos" / "windows_linux"), for the green banner.
+    default_keys_switched = Signal(str)
     ble_slot_failed = Signal(str, str)
     diagnostics_changed = Signal()
     connection_steps_changed = Signal()   # the Mode bar's connecting steps moved on (design decision)
@@ -164,7 +177,7 @@ class MainViewModel(QObject):
     ) -> None:
         super().__init__(parent)
         self._gateway = gateway
-        # SH-005: confirmed configurations are saved per authenticated device
+        # support case: confirmed configurations are saved per authenticated device
         # so the next handshake can skip GET_CONFIG when HELLO's digest matches.
         self._config_cache = getattr(gateway, "config_cache", None)
         self._cached_config_revision: dict[str, tuple[object, object]] = {}
@@ -197,6 +210,14 @@ class MainViewModel(QObject):
         self._config_refresh: tuple[str, str] | None = None
         self._write_transaction = ConfigTransaction()
         self._confirm_write_after_validation = False
+        self._default_keys_request: str | None = None
+        self._default_keys_auto = False          # the request in flight is the automatic one
+        self._default_keys_settled = False       # this connection: switched, tried, or the user chose
+        self._default_keys_looks = 0
+        self._default_keys_timer = QTimer(self)
+        self._default_keys_timer.setSingleShot(True)
+        self._default_keys_timer.setInterval(DEFAULT_KEYS_SETTLE_MS)
+        self._default_keys_timer.timeout.connect(self._auto_switch_default_keys)
         self._firmware = FirmwareUpdateController(
             gateway.execute_command,
             gateway.set_status_poll_interval,
@@ -352,6 +373,8 @@ class MainViewModel(QObject):
                 self._on_remote_firmware_download_progress
             )
             firmware_release_source.failed.connect(self._on_remote_firmware_failed)
+        # No "保存到设备": edits go to the device 2 s after the last one.
+        self.autosave = ConfigAutosave(self, parent=self)
 
     @property
     def model(self) -> ScreenModel:
@@ -380,7 +403,7 @@ class MainViewModel(QObject):
         if snapshot.compatibility.get("write") is not True:
             return "设备当前只读，不能应用设置"
         if (self._firmware.transaction.blocks_editing or self._calibration.blocks_editing
-                or self._write_transaction.blocks_editing
+                or self._write_transaction.blocks_device_operations
                 or self._write_transaction.state is ConfigTransactionState.UNKNOWN
                 or self._config_refresh is not None or self.screen_icon.busy or self.screen_glyphs.busy
                 or self._prompt_device.status.is_busy or self.ble_name.busy or self.normal_agent.busy
@@ -396,7 +419,7 @@ class MainViewModel(QObject):
         if snapshot.compatibility.get("write") is not True:
             return "设备当前只读，不能保存蓝牙名称"
         if (self._firmware.transaction.blocks_editing or self._calibration.blocks_editing
-                or self._write_transaction.blocks_editing
+                or self._write_transaction.blocks_device_operations
                 or self._write_transaction.state is ConfigTransactionState.UNKNOWN
                 or self._config_refresh is not None or self.screen_icon.busy or self.screen_glyphs.busy
                 or self._prompt_device.status.is_busy or self.normal_agent.busy or snapshot.status.get("pending") is not None):
@@ -408,6 +431,112 @@ class MainViewModel(QObject):
             raise ValueError("状态灯按键设置正在保存或读回，请稍后操作")
         if self.ble_name.busy:
             raise ValueError("蓝牙名称正在保存或读回，请稍后操作")
+
+    def autosave_block_reason(self) -> tuple[str, str]:
+        """Why autosave cannot write now: (reason, sentence), or ("", "")."""
+        snapshot = self._model.snapshot
+        if snapshot is None or self._model.state not in {AppState.READY, AppState.READ_ONLY}:
+            return "offline", "没连上设备，改动在这台电脑上，连上后自动写入"
+        if self._model.state is AppState.READ_ONLY or snapshot.compatibility.get("write") is not True:
+            return "readonly", "设备当前只读，改动在这台电脑上"
+        if (self._config_refresh is not None or self._firmware.transaction.blocks_editing
+                or self._calibration.blocks_editing or self._prompt_device.status.is_busy
+                or self.screen_icon.busy or self.screen_glyphs.busy or self.ble_name.busy
+                or self.normal_agent.busy or self.normal_agent.uncertain):
+            return "busy", "设备正忙，忙完自动写入"
+        return "", ""
+
+    # -- 默认方案: which computer's keys ------------------------------------
+
+    @property
+    def default_keys_switching(self) -> bool:
+        return self._default_keys_request is not None
+
+    def _auto_switch_default_keys(self) -> None:
+        """: the Mac app connected and the device uses the
+        untouched Windows factory set (the exe: the macOS one), so its undo, copy and
+        paste would not work here: switch to this computer's keys by itself, once per
+        connection, and say so. A set the user renamed or changed is theirs: not touched."""
+        if self._default_keys_settled:
+            return
+        snapshot = self._model.snapshot
+        if (snapshot is None or self._model.state is not AppState.READY
+                or not snapshot.trust.is_authenticated
+                or snapshot.capabilities.get("features", {}).get("platform_selection") is not True):
+            self._default_keys_settled = True
+            return
+        own = "Codex macOS" if sys.platform == "darwin" else "Codex Windows"
+        other = "Codex Windows" if own == "Codex macOS" else "Codex macOS"
+        active = next((p for p in snapshot.config.get("profiles", [])
+                       if p.get("id") == snapshot.active_profile_id), None)
+        if (active is None or active.get("name") != other
+                or not is_unchanged_factory_profile(active)
+                or not any(p.get("name") == own for p in snapshot.config.get("profiles", []))):
+            self._default_keys_settled = True
+            return
+        busy = (self._write_transaction.is_busy or self._write_transaction.state is ConfigTransactionState.UNKNOWN
+                or self._firmware.transaction.blocks_editing or self._calibration.blocks_editing
+                or self.autosave.has_unwritten or self.autosave_block_reason()[0]
+                or self._default_keys_request is not None)
+        if busy:
+            self._default_keys_looks += 1
+            if self._default_keys_looks < DEFAULT_KEYS_LOOKS:
+                self._default_keys_timer.start()   # look again once it is free
+            return
+        self._default_keys_settled = True
+        self._default_keys_auto = True
+        self._default_keys_request = "macos" if own == "Codex macOS" else "windows_linux"
+        self._gateway.execute_command(Command("SET_PLATFORM", 0x14, {"platform": self._default_keys_request}))
+
+    def _new_connection_for_default_keys(self) -> None:
+        self._default_keys_timer.stop()
+        self._default_keys_settled = False
+        self._default_keys_looks = 0
+
+    def switch_default_keys(self, platform: str) -> None:
+        """换成 Windows 按键 / 换成 macOS 按键: SET_PLATFORM picks the device's built-in
+        set for that system, and the Codex mode's keys with it, through the same
+        neutral-input activation as a write. The status poll then reads the new
+        configuration back (`_maybe_refresh_device_config`)."""
+        if platform not in {"macos", "windows_linux"}:
+            raise ValueError("只能换成 macOS 或 Windows 按键")
+        snapshot = self._model.snapshot
+        if snapshot is None or self._model.state is not AppState.READY:
+            raise ValueError("请先连接设备")
+        if snapshot.capabilities.get("features", {}).get("platform_selection") is not True:
+            raise ValueError("这台设备的固件还不能在这里换按键，请先更新固件")
+        if self._default_keys_request is not None:
+            raise ValueError("正在换按键，请稍等")
+        if (self.autosave.has_unwritten or self._write_transaction.is_busy
+                or self._write_transaction.state is ConfigTransactionState.UNKNOWN):
+            raise ValueError("还有改动没写进设备，等写完再换")
+        if self.autosave_block_reason()[0]:
+            raise ValueError("设备正忙，请稍后再换")
+        self._default_keys_settled = True   # the user chose: no switching back by itself
+        self._default_keys_timer.stop()
+        self._default_keys_auto = False
+        self._default_keys_request = platform
+        self._gateway.execute_command(Command("SET_PLATFORM", 0x14, {"platform": platform}))
+
+    def write_now(self) -> None:
+        """The guides (AI setup, voice): write the draft now, without the 2 s.
+        Raises ValueError like `prepare_device_write`. While an older copy is
+        still being written, this one goes out right after it."""
+        self.autosave.editor_closed()   # the guide put its own values in the draft
+        if self._write_transaction.is_busy:
+            self.autosave.write_after_current()
+            return
+        self.prepare_device_write(confirm_after_validation=True)
+
+    def request_device_config_refresh(self) -> None:
+        """Read the device's configuration again (a conflict was found); the
+        draft is kept, and the result is a CONFLICT for the user to settle."""
+        snapshot = self._model.snapshot
+        if (snapshot is None or self._model.state not in {AppState.READY, AppState.READ_ONLY}
+                or self._config_refresh is not None or self._write_transaction.is_busy):
+            return
+        self._config_refresh = (str(snapshot.identity["serial"]), str(snapshot.identity["hardware_id"]))
+        self._gateway.execute_command(Command("GET_CONFIG", 0x10, {}))
 
     def pending_dirty_workspaces(self) -> tuple[LocalDraft, ...]:
         """All in-memory device drafts that would be lost on process exit."""
@@ -1155,7 +1284,7 @@ class MainViewModel(QObject):
         if self._model.state is not AppState.READY:
             raise ValueError("请先连接可配置的 BORING 设备")
         if (self._firmware.transaction.blocks_editing or self._calibration.blocks_editing
-                or self._write_transaction.blocks_editing
+                or self._write_transaction.blocks_device_operations
                 or self._write_transaction.state is ConfigTransactionState.AWAITING_CONFIRMATION
                 or self._write_transaction.state is ConfigTransactionState.UNKNOWN
                 or self._prompt_device.status.is_busy):
@@ -1181,7 +1310,7 @@ class MainViewModel(QObject):
         if self._model.state not in {AppState.READY, AppState.READ_ONLY}:
             return
         if (self._firmware.transaction.blocks_editing or self._calibration.blocks_editing
-                or self._write_transaction.blocks_editing
+                or self._write_transaction.blocks_device_operations
                 or self._write_transaction.state is ConfigTransactionState.AWAITING_CONFIRMATION):
             return
         self.screen_icon.refresh()
@@ -1190,7 +1319,7 @@ class MainViewModel(QObject):
         if self._model.state is not AppState.READY or self.screen_icon.busy:
             return
         if (self._firmware.transaction.blocks_editing or self._calibration.blocks_editing
-                or self._write_transaction.blocks_editing
+                or self._write_transaction.blocks_device_operations
                 or self._write_transaction.state is ConfigTransactionState.AWAITING_CONFIRMATION):
             return
         if not self.screen_glyphs.catalog:
@@ -1376,7 +1505,7 @@ class MainViewModel(QObject):
         self._before_draft_change()
         if self._contract is None:
             raise ValueError("共享配置 Schema 不可用")
-        self._require_draft().replace_config(package.config, self._contract)
+        self._require_draft().import_config(package.config, self._contract)
         self._notify_draft_changed()
 
     def set_codex_voice(self, profile_id: int | None, action: dict) -> None:
@@ -1408,6 +1537,54 @@ class MainViewModel(QObject):
             candidate.set_mapping(profile_id, "key.8", "语音", voice)
         candidate.set_mapping(profile_id, "key.9", "发送", {"type": "key", "usage": 40})
         draft.replace_config(candidate.config, self._contract)
+        self._notify_draft_changed()
+
+    def prepare_key8_factory_voice(self) -> dict:
+        """Key 8 still the old Space -> the factory voice gesture.
+
+        Both factory Profiles get the firmware's exact Key 8, then the normal
+        validate -> write -> read back runs (no separate write path). Returns
+        the candidate config so the caller can recognise its own draft. Refuses
+        when the draft already holds other unsaved changes (design decision 第 5 条).
+        """
+        from controller_config.key8_voice_prompt import factory_voice_config
+        draft = self._require_draft()
+        if self._contract is None:
+            raise ValueError("共享配置 Schema 不可用")
+        if draft.is_dirty:
+            raise ValueError("你还有没保存的修改，请先保存或放弃，再改按键 8。")
+        candidate = factory_voice_config(draft.config)
+        self._before_draft_change()
+        draft.replace_config(candidate, self._contract)
+        self._notify_draft_changed()
+        try:
+            self.prepare_device_write(confirm_after_validation=True)
+        except ValueError:
+            if self._draft is draft and draft.config == candidate:
+                self._before_draft_change()
+                draft.discard()
+                self._notify_draft_changed()
+            raise
+        return copy.deepcopy(candidate)
+
+    def abandon_key8_factory_voice(self, candidate: dict) -> None:
+        """A failed Key 8 write: put the draft back as it was (design decision 第 2 条).
+
+        Only when the draft still holds exactly `candidate` and the write ended
+        FAILED; the transaction goes back to idle, so nothing of the banner's
+        waits to be saved and the bottom bar does not offer a retry of it too
+        (the banner has its own 再试一次). Anything else is left alone.
+        """
+        draft = self._draft
+        if self._write_transaction.state is not ConfigTransactionState.FAILED:
+            raise ValueError("当前没有失败的写入可以撤回")
+        if draft is None or draft.config != candidate:
+            raise ValueError("草稿已经变化，不撤回")
+        self.stop_lighting_preview(clear_candidate=True)
+        self._before_draft_change()
+        draft.discard()
+        self._write_transaction = ConfigTransaction()
+        self._sync_prompt_polling()
         self._notify_draft_changed()
 
     def set_mapping(
@@ -1466,7 +1643,7 @@ class MainViewModel(QObject):
             raise ValueError("固件维护进行中，不能恢复出厂设置")
         if self._calibration.blocks_editing:
             raise ValueError("摇杆校准进行中，不能恢复出厂设置")
-        if self._write_transaction.blocks_editing:
+        if self._write_transaction.blocks_device_operations:
             raise ValueError("配置写入或对账进行中，不能恢复出厂设置")
         if self._prompt_device.status.is_busy:
             raise ValueError("提示词设备操作进行中，不能恢复出厂设置")
@@ -1497,7 +1674,7 @@ class MainViewModel(QObject):
         if not isinstance(features, dict) or features.get("ble_host_slots") != 3:
             raise ValueError("当前固件不支持三槽蓝牙管理")
         if (self._firmware.transaction.blocks_editing or self._calibration.blocks_editing
-                or self._write_transaction.blocks_editing
+                or self._write_transaction.blocks_device_operations
                 or self._prompt_device.status.is_busy or self.screen_icon.busy
                 or self.screen_glyphs.busy or self.ble_name.busy or self.normal_agent.busy):
             raise ValueError("设备正在保存或维护，请完成后再切换蓝牙连接")
@@ -1573,11 +1750,14 @@ class MainViewModel(QObject):
             )
         )
         self._confirm_write_after_validation = confirm_after_validation
+        self.autosave.cancel_countdown()   # this copy is going out now
         self._gateway.execute_command(
             Command("VALIDATE_CONFIG", 0x11, {"config": candidate, "digest": digest})
         )
 
-    def confirm_device_write(self) -> None:
+    def confirm_device_write(self, *, newer_draft_ok: bool = False) -> None:
+        """newer_draft_ok: the validated copy is written even if the draft
+        moved on since; autosave writes the newer one next."""
         self._ensure_device_preferences_idle()
         if self._config_refresh is not None:
             raise ValueError("正在读取设备最新配置，请稍后再操作")
@@ -1591,7 +1771,7 @@ class MainViewModel(QObject):
         draft = self._require_draft()
         current_digest = hashlib.sha256(canonical_json_bytes(draft.config)).hexdigest()
         current_generation = snapshot.config_result.get("generation") if snapshot else None
-        if current_digest != transaction.candidate_digest:
+        if current_digest != transaction.candidate_digest and not newer_draft_ok:
             self._set_write_transaction(
                 ConfigTransaction(
                     ConfigTransactionState.FAILED,
@@ -1625,10 +1805,6 @@ class MainViewModel(QObject):
                 },
             )
         )
-
-    def cancel_device_write_confirmation(self) -> None:
-        if self._write_transaction.state is ConfigTransactionState.AWAITING_CONFIRMATION:
-            self._set_write_transaction(ConfigTransaction())
 
     def reconcile_device_write(self) -> None:
         if self._config_refresh is not None:
@@ -1699,7 +1875,7 @@ class MainViewModel(QObject):
             raise ValueError("固件维护进行中，不能开始校准")
         if self._prompt_device.status.is_busy:
             raise ValueError("提示词设备操作进行中，不能开始校准")
-        if self._write_transaction.blocks_editing or self._write_transaction.state is ConfigTransactionState.UNKNOWN:
+        if self._write_transaction.blocks_device_operations or self._write_transaction.state is ConfigTransactionState.UNKNOWN:
             raise ValueError("配置写入事务尚未结束")
         if self._draft is not None and self._draft.is_dirty:
             raise ValueError("请先写入、导出或丢弃本地草稿，再开始校准")
@@ -1828,7 +2004,7 @@ class MainViewModel(QObject):
             or self._firmware.transaction.blocks_editing
             or (self._firmware.transaction.package is not None
                 and self._firmware.transaction.state is not FirmwareUpdateState.COMPLETED)
-            or self._calibration.blocks_editing or self._write_transaction.blocks_editing
+            or self._calibration.blocks_editing or self._write_transaction.blocks_device_operations
             or self._write_transaction.state is ConfigTransactionState.UNKNOWN
             or self._config_refresh is not None or self.screen_icon.busy or self.screen_glyphs.busy
             or self._prompt_device.status.is_busy or self.ble_name.busy or self.normal_agent.busy
@@ -1866,7 +2042,7 @@ class MainViewModel(QObject):
             raise ValueError("固件维护事务进行中，不能检查其他发布包")
         if not snapshot.maintenance_only and self._calibration.blocks_editing:
             raise ValueError("摇杆校准进行中，不能检查固件更新")
-        if not snapshot.maintenance_only and self._write_transaction.blocks_editing:
+        if not snapshot.maintenance_only and self._write_transaction.blocks_device_operations:
             raise ValueError("配置写入事务尚未结束")
         features = snapshot.capabilities.get("features")
         if not isinstance(features, dict) or features.get("firmware_update") is not True:
@@ -1929,7 +2105,7 @@ class MainViewModel(QObject):
         self._set_remote_firmware(
             RemoteFirmwareCheck(
                 state=RemoteFirmwareState.AVAILABLE,
-                message=f"发现发布版本 {value.version}，可由你决定是否下载",
+                message=f"发现发布版本 {firmware_version_label(value.version, value.build_id)}，可由你决定是否下载",
                 release=value,
             )
         )
@@ -1958,7 +2134,7 @@ class MainViewModel(QObject):
         self._set_remote_firmware(
             RemoteFirmwareCheck(
                 state=RemoteFirmwareState.DOWNLOADING,
-                message=f"正在下载发布版本 {release.version}",
+                message=f"正在下载发布版本 {firmware_version_label(release.version, release.build_id)}",
                 release=release,
                 total_size=release.size,
                 restoration=self._remote_firmware.restoration,
@@ -2020,7 +2196,7 @@ class MainViewModel(QObject):
         self._set_remote_firmware(
             RemoteFirmwareCheck(
                 state=RemoteFirmwareState.DOWNLOADED,
-                message=f"发布版本 {package.version} 已下载并完成校验，可以安装",
+                message=f"发布版本 {firmware_version_label(package.version, package.build_id)} 已下载并完成校验，可以安装",
                 release=state.release,
                 received_size=package.size,
                 total_size=package.size,
@@ -2143,9 +2319,11 @@ class MainViewModel(QObject):
         if not self.can_stop_firmware_wait:
             raise ValueError("设备已连接或维护状态已改变，请重新确认设备状态")
         self._connection.stop_reconnect()
+        lost = self._firmware.transaction.technical
         self._firmware.finish(
             FirmwareUpdateState.FAILED,
             "已停止本地等待；设备端更新未取消，结果尚未确认。重新连接并选择安装后将先读取设备状态。",
+            f"在设备重新连接之前停止了等待；连接中断原因：{lost or '未报告'}",
         )
 
     def dismiss_firmware_update(self) -> None:
@@ -2164,7 +2342,7 @@ class MainViewModel(QObject):
                         else RemoteFirmwareState.IDLE
                     ),
                     message=(
-                        f"发布版本 {release.version} 尚未安装，可重新下载"
+                        f"发布版本 {firmware_version_label(release.version, release.build_id)} 尚未安装，可重新下载"
                         if release is not None
                         else "可以重新检查面向当前硬件的在线发布固件"
                     ),
@@ -2225,6 +2403,7 @@ class MainViewModel(QObject):
         self._connection.open(port_name)
 
     def shutdown(self) -> None:
+        self.autosave.shutdown()
         self.desktop_agents.shutdown()
         self._connection.shutdown()
         self.host_tasks.attach(None)
@@ -2349,6 +2528,9 @@ class MainViewModel(QObject):
             self.normal_agent.read()
         self._reconcile_remote_firmware_version(snapshot)
         self.auto_check_remote_firmware()
+        if not self._default_keys_settled:
+            # After the connection's own reads (name, status-light keys) have started and ended.
+            self._default_keys_timer.start()
 
     def _record_connect_timing(self, snapshot: DeviceSnapshot) -> None:
         connect_timing = tuple(getattr(snapshot, "connect_timing", ()) or ())
@@ -2360,7 +2542,7 @@ class MainViewModel(QObject):
             TimingMark("ui_ready", time.monotonic()),
         )
         self._diagnostics.record_connect_timing(marks)
-        # Measurement runs (SH-005) append each timeline to a JSON-lines file.
+        # Measurement runs (support case) append each timeline to a JSON-lines file.
         log_path = os.environ.get("BORING_CONNECT_TIMING_LOG")
         if log_path:
             try:
@@ -2441,8 +2623,9 @@ class MainViewModel(QObject):
         self._set_remote_firmware(replace(
             current,
             state=RemoteFirmwareState.AVAILABLE if newer else RemoteFirmwareState.CURRENT,
-            message=(f"发现发布版本 {current.release.version}，可由你决定是否下载" if newer
-                     else f"没有更新的在线固件（服务端版本 {current.release.version}）"),
+            message=(f"发现发布版本 {firmware_version_label(current.release.version, current.release.build_id)}，可由你决定是否下载"
+                     if newer else
+                     f"没有更新的在线固件（服务端版本 {firmware_version_label(current.release.version, current.release.build_id)}）"),
         ))
 
     def _reset_remote_firmware_for_changed_device(self, snapshot: DeviceSnapshot) -> None:
@@ -2494,7 +2677,7 @@ class MainViewModel(QObject):
         self.codex_agent_focus.consume(
             status,
             allowed=(self._model.state is AppState.READY
-                     and not self._write_transaction.blocks_editing
+                     and not self._write_transaction.blocks_device_operations
                      and not self._calibration.blocks_editing
                      and not self._firmware.transaction.is_busy),
         )
@@ -2656,6 +2839,14 @@ class MainViewModel(QObject):
             return
         if command_name in {"SET_AGENT_STATUS", "CLEAR_AGENT_STATUS"}:
             return
+        if command_name == "SET_PLATFORM":
+            # Active now or once the keys are let go; the status poll reads it back.
+            platform, self._default_keys_request = self._default_keys_request, None
+            if self._default_keys_auto and platform:
+                self._default_keys_auto = False
+                self.default_keys_switched.emit(platform)
+            self.changed.emit(self._model)
+            return
         if command_name in {SET_LIGHTING_PREVIEW, CLEAR_LIGHTING_PREVIEW}:
             self._on_lighting_preview_command_completed(command_name, payload)
             return
@@ -2718,7 +2909,7 @@ class MainViewModel(QObject):
             )
             if confirm_after_validation:
                 try:
-                    self.confirm_device_write()
+                    self.confirm_device_write(newer_draft_ok=True)
                 except ValueError as exc:
                     self._finish_write(
                         ConfigTransactionState.FAILED,
@@ -2766,6 +2957,13 @@ class MainViewModel(QObject):
         if self.screen_icon.failed(command_name, error):
             return
         if command_name in {"SET_AGENT_STATUS", "CLEAR_AGENT_STATUS"}:
+            return
+        if command_name == "SET_PLATFORM":
+            self._default_keys_request = None
+            self._default_keys_auto = False
+            if error.error_name != COMMAND_DROPPED:
+                self.default_keys_failed.emit(error.technical or str(error))
+            self.changed.emit(self._model)
             return
         if command_name in {SET_LIGHTING_PREVIEW, CLEAR_LIGHTING_PREVIEW}:
             self._on_lighting_preview_command_failed(command_name, error)
@@ -3037,6 +3235,7 @@ class MainViewModel(QObject):
         self._set_remote_firmware(RemoteFirmwareCheck(state=RemoteFirmwareState.IDLE))
 
     def _on_failure(self, kind: BootstrapKind, message: str, technical: str) -> None:
+        self._new_connection_for_default_keys()
         self._cancel_remote_firmware_request()
         self.screen_glyphs.attach(None)
         self.screen_icon.attach(None)
@@ -3079,6 +3278,7 @@ class MainViewModel(QObject):
         self._connection.handle_failure(kind, message, technical, firmware_was_busy=firmware_was_busy)
 
     def _on_disconnected(self, technical: str) -> None:
+        self._new_connection_for_default_keys()
         self.desktop_agents.unbind()
         self._cancel_remote_firmware_request()
         self.screen_glyphs.attach(None)
@@ -3146,7 +3346,7 @@ class MainViewModel(QObject):
     def _usb_handoff_blocked(self) -> bool:
         """Any session a BLE -> USB switch must not interrupt."""
         snapshot = self._model.snapshot
-        return (self._write_transaction.blocks_editing
+        return (self._write_transaction.blocks_device_operations
                 or self._write_transaction.state is ConfigTransactionState.UNKNOWN
                 or self._firmware.transaction.blocks_editing or self._calibration.blocks_editing
                 or self._remote_firmware.state in {
@@ -3235,6 +3435,9 @@ class MainViewModel(QObject):
 
     def _notify_draft_changed(self) -> None:
         self._mark_extension_context_changed()
+        autosave = getattr(self, "autosave", None)
+        if autosave is not None:
+            autosave.note_edit()
         self.changed.emit(self._model)
 
     def _on_prompt_device_changed(self) -> None:
@@ -3250,9 +3453,11 @@ class MainViewModel(QObject):
             raise ValueError("固件维护进行中，不能修改本地草稿")
         if self._calibration.blocks_editing:
             raise ValueError("摇杆校准进行中，不能修改本地草稿")
-        if self._write_transaction.blocks_editing:
-            raise ValueError("设备写入和对账期间不能修改本地草稿")
-        if self._write_transaction.state is not ConfigTransactionState.IDLE:
+        # Editing while a copy is written is fine: autosave writes the newer copy
+        # after it (design decision 规矩 2). A finished result gives way to the new edit;
+        # a conflict or an unknown result stays until it is resolved.
+        if self._write_transaction.state in {ConfigTransactionState.ACTIVE, ConfigTransactionState.FAILED,
+                                             ConfigTransactionState.AWAITING_CONFIRMATION}:
             self._write_transaction = ConfigTransaction()
 
     def _set_write_transaction(self, transaction: ConfigTransaction) -> None:
@@ -3281,7 +3486,7 @@ class MainViewModel(QObject):
         self.changed.emit(self._model)
 
     def _sync_prompt_polling(self) -> None:
-        self.desktop_agents.set_paused(self._write_transaction.blocks_editing
+        self.desktop_agents.set_paused(self._write_transaction.blocks_device_operations
             or self._firmware.transaction.blocks_editing or self._calibration.blocks_editing)
         self.host_tasks.set_paused(self._write_transaction.is_busy or self._firmware.transaction.blocks_editing or self._calibration.blocks_editing)
         self._prompt_device.set_polling_paused(
@@ -3776,7 +3981,7 @@ class MainViewModel(QObject):
                 RemoteFirmwareCheck(
                     state=RemoteFirmwareState.CURRENT,
                     message=(
-                        f"在线发布版本 {release.version} 已安装并读回确认"
+                        f"在线发布版本 {firmware_version_label(release.version, release.build_id)} 已安装并读回确认"
                         if release is not None
                         else "在线发布固件已安装并读回确认"
                     ),
@@ -3968,16 +4173,27 @@ class MainViewModel(QObject):
         if self._contract is None:
             self._finish_write(ConfigTransactionState.UNKNOWN, "配置已写入但共享配置 Schema 不可用")
             return
-        candidate = LocalDraft.from_snapshot(updated, self._contract)
         previous = self._draft
-        if (previous is not None and self._drafts.get(previous.key) is previous
-                and configs_match_readback(previous.config, config_result["config"])):
-            # This cached workspace has now been applied and confirmed.
-            self._drafts.pop(previous.key)
-        self._draft = candidate
-        self._drafts[candidate.key] = candidate
+        if (previous is not None and previous.serial == str(updated.identity.get("serial", ""))
+                and previous.hardware_id == str(updated.identity.get("hardware_id", ""))):
+            # Keep the same draft object, so the open pages are not rebuilt under the
+            # user's hands. Edits made while this copy was written stay on top of the
+            # new base and are written next (design decision 规矩 2).
+            edited_meanwhile = not configs_match_readback(previous.config, config_result["config"])
+            if self._drafts.get(previous.key) is previous:
+                self._drafts.pop(previous.key)
+            previous.advance_base(updated, self._contract, keep_edits=edited_meanwhile)
+            self._drafts[previous.key] = previous
+        else:
+            candidate = LocalDraft.from_snapshot(updated, self._contract)
+            self._draft = candidate
+            self._drafts[candidate.key] = candidate
         self._write_deadline.stop()
         self._gateway.set_status_poll_interval(500)
+        # The new snapshot first: whoever reacts to ACTIVE (autosave writing the next
+        # copy) must see the device's new generation.
+        state = AppState.READ_ONLY if updated.is_read_only else AppState.READY
+        self._set(ScreenModel(state, updated.config_status_label, snapshot=updated))
         self._set_write_transaction(
             replace(
                 self._write_transaction,
@@ -3986,8 +4202,6 @@ class MainViewModel(QObject):
                 technical="",
             )
         )
-        state = AppState.READ_ONLY if updated.is_read_only else AppState.READY
-        self._set(ScreenModel(state, updated.config_status_label, snapshot=updated))
         self.host_tasks.attach(updated, readback=True)
 
     def _finish_write(

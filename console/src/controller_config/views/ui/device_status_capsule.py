@@ -17,15 +17,30 @@ Which one when is the main window's logic (`_refresh_device_summary`); the
 capsule only shows it. It shows, it does not react to clicks (spec).
 “仅固件维护” is not a capsule state: it sits at the top of the firmware page and
 the capsule keeps showing 已认证 / 开发设备 (the firmware owner 11-19, design ticket B).
+
+The write to the device (design decision B, no 保存到设备): `set_save_status(status)`
+with `vm.autosave.status` puts the 18 dot ring (the one on the no-device page,
+design decision) left of the status shape. Minimal version; the motion is
+still to be finished:
+
+    pending (debounce, busy)    ring chasing      an edit is about to be written
+    pending (offline, readonly) ring grey, still  waiting for the device, like the
+                                                  no-device page (第 5 件)
+    writing                     ring chasing      being written and read back
+    written                     green check       read back the same; goes after 2.5 s
+    failed                      ring orange       not saved (the banner says more)
+    idle                        nothing
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QWidget
 
-from controller_config.i18n import set_translatable_text
+from controller_config.autosave import AutosaveState, AutosaveStatus
+from controller_config.i18n import set_translatable_text, translate_ui_text
 from controller_config.style import tokens
+from controller_config.views.ui.progress_ring import ProgressRing
 from controller_config.views.ui.status_icon import StatusIcon
 
 HEIGHT = 32
@@ -56,6 +71,19 @@ class DeviceStatusCapsule(QFrame):
         row = QHBoxLayout(self)
         row.setContentsMargins(LEFT_PADDING, 0, RIGHT_PADDING, 0)
         row.setSpacing(GAP)
+        self.save_ring = ProgressRing(18, number=False)
+        self.save_ring.setObjectName("autosaveRing")
+        self.save_ring.hide()
+        row.addWidget(self.save_ring, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.save_check = StatusIcon("ok", size=SHAPE)
+        self.save_check.setObjectName("autosaveWritten")
+        self.save_check.hide()
+        row.addWidget(self.save_check, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._save_state = AutosaveState.IDLE
+        self._written_timer = QTimer(self)
+        self._written_timer.setSingleShot(True)
+        self._written_timer.setInterval(tokens.AUTOSAVE_WRITTEN_HOLD_MS)
+        self._written_timer.timeout.connect(self.save_check.hide)
         self.icon = StatusIcon("off", size=SHAPE)
         self.icon.setObjectName("deviceStatusIcon")
         row.addWidget(self.icon, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -76,6 +104,32 @@ class DeviceStatusCapsule(QFrame):
         self.label.setProperty("cream", cream_text)
         self.label.style().unpolish(self.label)
         self.label.style().polish(self.label)
+
+    def save_state(self) -> AutosaveState:
+        return self._save_state
+
+    def set_save_status(self, status: AutosaveStatus) -> None:
+        self._save_state = status.state
+        self._written_timer.stop()
+        message = translate_ui_text(status.message or "已写进设备")
+        for widget in (self.save_ring, self.save_check):
+            widget.setToolTip(message)
+            widget.setAccessibleName(message)
+        written = status.state is AutosaveState.WRITTEN
+        self.save_check.setVisible(written)
+        self.save_ring.setVisible(status.state not in {AutosaveState.IDLE, AutosaveState.WRITTEN})
+        if written:
+            self.save_check.pop()
+            self._written_timer.start()
+        elif status.state is AutosaveState.FAILED:
+            self.save_ring.set_value(100)
+            self.save_ring.set_state("failed")
+        elif status.state is AutosaveState.PENDING and status.reason in {"offline", "readonly"}:
+            self.save_ring.set_value(100)
+            self.save_ring.set_state("paused")   # grey, still: waiting for the device
+        elif self.save_ring.isVisible():
+            self.save_ring.set_value(None)
+            self.save_ring.set_state("running")
 
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt virtual method
         painter = QPainter(self)

@@ -58,7 +58,10 @@ class ConfigTransaction:
         }
 
     @property
-    def blocks_editing(self) -> bool:
+    def blocks_device_operations(self) -> bool:
+        """Another device operation (firmware, calibration, factory default,
+        Bluetooth switching, ...) must wait. Editing the draft never waits:
+        autosave writes the next copy when this one is done."""
         return self.state in {
             ConfigTransactionState.VALIDATING,
             ConfigTransactionState.WRITING,

@@ -28,7 +28,7 @@ SLOW_HINT = "比平时慢，把 BORING 靠近电脑试试"
 CONNECTED_TEXT = "已连接"
 SYNCED_TEXT = "已和设备同步"
 
-# Estimated seconds per part (Agent's values in the D90 定稿, from the SH-005 measurements):
+# Estimated seconds per part, from measured connections:
 # channel, identity, device status, configuration (read / taken from this computer's copy).
 CHANNEL_S = 1.0
 IDENTITY_S = 3.0

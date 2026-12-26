@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import controller_config.app as app_module
@@ -203,6 +205,8 @@ def test_application_quit_always_shuts_down_device_gateway(
     monkeypatch.setattr(focus_module, "MacChatGPTActivator", FakeFocusActivator)
 
     monkeypatch.setattr(app_module, "QApplication", FakeApplication)
+    monkeypatch.setattr(app_module, "apply_console_look",
+                        lambda _app: startup_events.append("qt-style") or True)
     monkeypatch.setattr(
         app_module,
         "load_build_identity",
@@ -227,7 +231,8 @@ def test_application_quit_always_shuts_down_device_gateway(
     monkeypatch.setattr(app_module, "ClaudeUsageMonitor", FakeClaudeUsageMonitor)
     monkeypatch.setattr(app_module, "MacClipboardPaster", lambda *_args: object())
     monkeypatch.setattr(app_module, "PromptHelperRuntime", lambda *_args: object())
-    monkeypatch.setattr(app_module, "MacLaunchAgent", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(app_module, "MacLaunchAgent",
+                        lambda *_args, **_kwargs: SimpleNamespace(heal=lambda: False))
     monkeypatch.setattr(
         app_module,
         "MainWindow",
@@ -292,7 +297,8 @@ def test_application_quit_always_shuts_down_device_gateway(
     assert isinstance(claude_integration, FakeClaudeUsageMonitor) is usage_enabled
     assert device_authenticators == ([authenticator] if live_device else [])
     assert extension_starts == []
-    assert startup_events[:2] == ["build-identity", "application"]
+    # Fusion is set right after the application exists, before any window or stylesheet.
+    assert startup_events[:3] == ["build-identity", "application", "qt-style"]
     assert update_ui_identities == ([build_identity] if live_device else [])
     assert updater_identities == ([build_identity] if live_device else [])
     assert window_identities == [build_identity]

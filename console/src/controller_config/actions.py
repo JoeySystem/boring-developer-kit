@@ -91,11 +91,16 @@ KEY_USAGE_LABELS = {
     134: "数字键盘 =（AS/400）",
 }
 
+# What a media key really is, where its name alone misleads.
+CONSUMER_USAGE_NOTES = {
+    0x00B2: "老式遥控器上的 Record 键；Mac 和多数电脑不响应它，也不是录屏。",
+}
+
 CONSUMER_USAGE_LABELS = {
     0x0000: "未分配",
     0x00B0: "播放",
     0x00B1: "暂停",
-    0x00B2: "录制",
+    0x00B2: "遥控器录制键",   # an old remote's Record key, not screen recording
     0x00B3: "快进",
     0x00B4: "快退",
     0x00B5: "下一首",
@@ -250,15 +255,18 @@ def action_definitions(
 
 
 def is_voice_input_action(action: object) -> bool:
-    """Recognize the voice presets, without relabeling other shortcut gestures."""
-    return (
-        isinstance(action, dict)
-        and action.get("type") == "key_gesture"
-        and action.get("usage") in {104, 228, 230, 231}
-        and action.get("double_usage") == 40
-        and not action.get("modifiers")
-        and not action.get("double_modifiers")
-    )
+    """Recognize the voice presets, without relabeling other shortcut gestures.
+
+    Also the firmware factory Key 8: click Right Option/Alt + Space,
+    double-click Enter; only with exactly that one modifier.
+    """
+    if not (isinstance(action, dict) and action.get("type") == "key_gesture"
+            and action.get("double_usage") == 40 and not action.get("double_modifiers")):
+        return False
+    modifiers = action.get("modifiers") or []
+    if action.get("usage") == 44:
+        return list(modifiers) == [230]
+    return action.get("usage") in {104, 228, 230, 231} and not modifiers
 
 
 def is_encoder_scroll(control_id: str, action: object) -> bool:

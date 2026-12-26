@@ -11,6 +11,7 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QCheckBox, QDialog, QVBoxLayout, QWidget
 
 import controller_config.appearance as appearance
+from controller_config.style import tokens
 from controller_config.appearance import (
     MACOS_GLASS_MENU_STYLE,
     enable_native_window_controls,
@@ -234,6 +235,32 @@ def test_native_window_controls_are_only_requested_on_native_macos(qapp, monkeyp
     assert not widget.windowFlags() & Qt.WindowType.ExpandedClientAreaHint
 
 
+def test_only_windows_keeps_the_system_title_bar_and_frame(monkeypatch):
+    # design decision: Windows gets its own title bar; macOS and Linux do not.
+    for platform, expected in (("win32", True), ("darwin", False), ("linux", False)):
+        monkeypatch.setattr(appearance.sys, "platform", platform)
+        assert appearance.uses_system_window_frame() is expected
+
+
+def test_windows_title_bar_is_dark_in_the_console_base_colour():
+    # #1C1B19 as a Windows COLORREF (0x00BBGGRR).
+    assert appearance.windows_title_bar_attributes() == (
+        ((20, 19), 1),       # dark mode: Windows 10 20H1+ id, then the 1809–1909 one
+        ((35,), 0x00191B1C),  # Windows 11 caption colour
+    )
+    assert tokens.SURFACE_BASE == "#1C1B19"
+
+
+def test_windows_title_bar_is_left_alone_off_windows(qapp, monkeypatch):
+    widget = QWidget()
+    widget.show()
+    assert not appearance.style_windows_title_bar(widget)
+    # A Windows build under the offscreen test platform has no title bar either.
+    monkeypatch.setattr(appearance.sys, "platform", "win32")
+    assert not appearance.style_windows_title_bar(widget)
+    widget.close()
+
+
 def _system_button_centers(widget):
     """Centres of close/minimize/zoom, in points from the window's top-left."""
     import AppKit
@@ -270,7 +297,7 @@ def test_system_window_buttons_are_moved_in_from_the_rounded_corner(qapp, qtbot)
     assert refresh_native_window_controls(widget)
 
     system_default = _system_button_centers(widget)
-    radius = appearance.V4_RADIUS
+    radius = tokens.RADIUS_WINDOW
     # Where the system leaves them, the close button crowds the window corner.
     assert system_default[0][0] < radius * 0.7 and system_default[0][1] < radius * 0.7
 

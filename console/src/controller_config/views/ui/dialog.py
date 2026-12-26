@@ -3,8 +3,9 @@
 A dark rounded card without a system title bar; the main window dims behind
 it. Buttons sit in one row on the right, sized to their text, primary last.
 Closing lives bottom-left: a round button with an orange cross, or the
-"稍后设置" text button when the dialog offers one, or nothing in a cancel /
-confirm dialog. Read-only dialogs have no "关闭" button at the bottom.
+"稍后设置" text button when the dialog offers one. A confirm() dialog has the
+round ✕ too (0.3.2 第二轮); the plain questions of notice.ask / notice.choose
+still have none. Read-only dialogs have no "关闭" button at the bottom.
 Danger confirmations carry no orange: "取消" is the cream button in the
 primary spot (Enter cancels), the dangerous action is an outline button.
 
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
 from controller_config.i18n import translate_ui_text as tr
 from controller_config.style import tokens
 from controller_config.views.ui.button import Button
+from controller_config.views.ui.focus_ring import paint_focus_ring
 
 # Width tiers: each dialog takes the smallest one its content fits.
 SMALL, MEDIUM, LARGE, XLARGE = 360, 480, 600, 760
@@ -42,6 +44,45 @@ QWIDGETSIZE_MAX = (1 << 24) - 1
 def dialog_button(text: str, kind: str = "secondary", *, object_name: str = "") -> Button:
     """Kept for banner.py, which adds its own small size; new code uses Button."""
     return Button(text, kind, object_name=object_name)
+
+
+def trailing_buttons(*buttons: QPushButton) -> QHBoxLayout:
+    """A row of buttons inside a dialog's content: each as wide as its text,
+    together at the right, in the order given (primary last), like the bottom row.
+
+    A button added straight to a QVBoxLayout, or to a row without a stretch,
+    is pulled across the whole dialog; the firmware owner asked for none of those (0.3.2).
+    """
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(BUTTON_GAP)
+    row.addStretch(1)
+    for button in buttons:
+        row.addWidget(button)
+    return row
+
+
+def dialog_button_bar(*buttons: QPushButton) -> QWidget:
+    """trailing_buttons in a widget of their own: a content's closing actions.
+
+    A content puts the bar at its end and names it `dialog_buttons`; the dialog
+    hosting it moves the bar into its bottom row with adopt_row(), so ✕ sits
+    on the left and these buttons on the right of one row.
+    """
+    bar = QWidget(objectName="dialogButtonBar")
+    bar.setLayout(trailing_buttons(*buttons))
+    return bar
+
+
+def _remove_from_layout(layout, widget: QWidget) -> bool:
+    for index in range(layout.count()):
+        item = layout.itemAt(index)
+        if item.widget() is widget:
+            layout.takeAt(index)
+            return True
+        if item.layout() is not None and _remove_from_layout(item.layout(), widget):
+            return True
+    return False
 
 
 class RoundCloseButton(QPushButton):
@@ -74,6 +115,8 @@ class RoundCloseButton(QPushButton):
         centre, half = body.center(), 6.0  # a 12 px cross
         painter.drawLine(centre + QPointF(-half, -half), centre + QPointF(half, half))
         painter.drawLine(centre + QPointF(-half, half), centre + QPointF(half, -half))
+        if self.hasFocus():   # the one focus ring, after a Tab or a click
+            paint_focus_ring(painter, QRectF(self.rect()), CLOSE_SIZE / 2)
         painter.end()
 
 
@@ -96,7 +139,9 @@ class _Scrim(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         window = self.window()
-        radius = 0 if window.isFullScreen() else tokens.RADIUS_CARD
+        # The Windows frame keeps the system's own corners.
+        square = window.isFullScreen() or getattr(window, "_system_window_frame", False)
+        radius = 0 if square else tokens.RADIUS_WINDOW
         path = QPainterPath()
         path.addRoundedRect(QRectF(self.rect()), radius, radius)
         painter.fillPath(path, QColor(*tokens.DIALOG_SCRIM))
@@ -158,8 +203,8 @@ class Dialog(QDialog):
             outer.addSpacing(4)
         self.title_label = QLabel(tr(title), objectName="boringDialogTitle")
         self.title_label.setWordWrap(True)
-        self.title_label.setVisible(bool(title))
         outer.addWidget(self.title_label)
+        self.title_label.setVisible(bool(title))   # after addWidget: no window of its own
         if title:
             outer.addSpacing(TITLE_GAP)
 
@@ -202,6 +247,14 @@ class Dialog(QDialog):
         For extras that belong between them, such as a step dialog's dots.
         """
         return self._shell_buttons
+
+    def adopt_row(self, bar: QWidget) -> None:
+        """Move a content's dialog_button_bar into the bottom row, right of ✕."""
+        holder = bar.parentWidget()
+        while holder is not None and not (holder.layout() is not None
+                                          and _remove_from_layout(holder.layout(), bar)):
+            holder = holder.parentWidget()
+        self._shell_buttons.addWidget(bar)
 
     def use_steps(self, stack: QStackedWidget) -> None:
         """Size the window for the tallest page of `stack`; see the class docstring."""
@@ -348,7 +401,7 @@ class Dialog(QDialog):
         body = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         painter.setPen(QPen(QColor(*tokens.DIALOG_EDGE), 1))
         painter.setBrush(QColor(tokens.DIALOG_SURFACE))
-        painter.drawRoundedRect(body, tokens.RADIUS_CARD, tokens.RADIUS_CARD)
+        painter.drawRoundedRect(body, tokens.RADIUS_DIALOG, tokens.RADIUS_DIALOG)
         painter.end()
 
 
@@ -379,15 +432,16 @@ class _WarningMark(QWidget):
 
 def confirm(parent: QWidget | None, title: str, text: str, confirm_text: str, *,
             danger: bool = False, cancel_text: str = "取消", width: int = SMALL,
-            object_name: str = "boringConfirm") -> bool:
+            object_name: str = "boringConfirm", close: str = "round") -> bool:
     """Ask once; True only when the user picks confirm_text.
 
     danger=True follows the danger rule: no orange, "取消" is the cream button in
     the primary spot and the default (Enter cancels), the action is an outline
     button, a deep-orange triangle sits left of the text. Confirm dialogs have
-    no round close; Esc cancels.
+    the round ✕ bottom-left of the buttons' row (the designer, 0.3.2 第二轮 第 1 件:
+    忘记此电脑); Esc cancels too. close="none" leaves it out.
     """
-    dialog = Dialog(parent, title, width=width, close="none", object_name=object_name)
+    dialog = Dialog(parent, title, width=width, close=close, object_name=object_name)
     row = QHBoxLayout()
     row.setSpacing(10)
     if danger:

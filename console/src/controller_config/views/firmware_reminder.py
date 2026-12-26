@@ -1,10 +1,13 @@
-"""A quiet, device-scoped shortcut to the existing firmware update page."""
+"""A quiet, device-scoped reminder that the device firmware has a newer release.
+
+There is no strip of its own at the bottom of the window any more: the Settings tab keeps
+its dot, and the 设备固件 card on 设置 · 更新 says what was found and carries the
+buttons (`offer()` tells it what to show).
+"""
 from PySide6.QtCore import QObject, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy
 from controller_config.firmware_release import RemoteFirmwareState, FirmwareReleaseError, release_is_newer
 from controller_config.update_reminders import UpdateReminders
 from controller_config.models import AppState
-from controller_config.i18n import SKIP_TRANSLATION_PROPERTY
 
 
 class FirmwareReminderUi(QObject):
@@ -15,22 +18,7 @@ class FirmwareReminderUi(QObject):
         self.reminders = reminders if reminders is not None else UpdateReminders()
         self._manual_scope = None
         self._acknowledged: set[tuple[str, str]] = set()
-        self.row = window._firmware_update_footer
-        layout = QHBoxLayout(self.row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        self.message = QLabel(objectName='firmwareUpdateNotice')
-        self.message.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.message.setProperty(SKIP_TRANSLATION_PROPERTY, True)
-        self.action = QPushButton(objectName='openFirmwareUpdateNotice')
-        self.action.clicked.connect(self.open_update)
-        self.snooze = QPushButton(objectName='snoozeFirmwareUpdate')
-        self.snooze.clicked.connect(self.snooze_update)
-        layout.addWidget(self.message, 1)
-        layout.addWidget(self.action)
-        layout.addWidget(self.snooze)
         self.vm.changed.connect(self.refresh)
-        window._language_manager.language_changed.connect(self.refresh)
         self._timer = QTimer(self)
         self._timer.setInterval(60000)
         self._timer.timeout.connect(self.refresh)
@@ -54,11 +42,26 @@ class FirmwareReminderUi(QObject):
             return None
         return scope, f'{release.version}|{release.build_id}'
 
+    def offer(self) -> str | None:
+        """"available" / "downloaded" while a newer official release waits for this
+        device and nothing is being installed; None otherwise."""
+        if self.context() is None or self.vm.firmware_update.is_busy:
+            return None
+        return {
+            RemoteFirmwareState.AVAILABLE: "available",
+            RemoteFirmwareState.DOWNLOADED: "downloaded",
+        }.get(self.vm.remote_firmware.state)
+
+    def can_snooze(self) -> bool:
+        """稍后提醒 only means something while the dot is still up for a found release."""
+        context = self.context()
+        return (self.offer() == "available" and context not in self._acknowledged
+                and (self._manual_scope == context[0] or not self.reminders.is_snoozed(*context)))
+
     def refresh(self, *_):
         context = self.context()
         if context is None:
             self.window._nav_buttons['settings'].set_update_notice(firmware=False)
-            self.row.hide()
             snapshot = self.vm.model.snapshot
             current_scope = ('firmware:' + ':'.join(str(snapshot.identity[k])
                              for k in ('serial', 'product_id', 'hardware_id'))
@@ -74,16 +77,7 @@ class FirmwareReminderUi(QObject):
         visible = visible and context not in self._acknowledged
         if remote.state == RemoteFirmwareState.AVAILABLE:
             visible = visible and (self._manual_scope == scope or not self.reminders.is_snoozed(scope, target))
-        translate = self.window._language_manager.translate
-        text = translate('设备固件已下载，等待安装' if remote.state == RemoteFirmwareState.DOWNLOADED else '设备固件有更新')
-        self.message.setText(text)
-        self.message.setToolTip(f'{text}\n{remote.release.version} · {remote.release.build_id}')
-        self.action.setText(translate('查看安装' if remote.state == RemoteFirmwareState.DOWNLOADED else '查看更新'))
-        self.snooze.setText(translate('稍后提醒'))
-        self.snooze.setToolTip(translate('同一版本 24 小时内不再主动提醒，仍可手动检查。'))
-        self.snooze.setVisible(remote.state == RemoteFirmwareState.AVAILABLE)
         self.window._nav_buttons['settings'].set_update_notice(firmware=bool(visible))
-        self.row.setVisible(visible and self.vm.page in {'settings', 'firmware'})
 
     def reveal(self):
         context = self.context()

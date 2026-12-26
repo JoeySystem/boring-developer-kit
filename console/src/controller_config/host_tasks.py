@@ -42,6 +42,8 @@ class HostTasks(QObject):
         self.snapshot = None
         self.bindings: tuple[HostTaskBinding, ...] = ()
         self.status = ''
+        # How `status` reads as a status shape (状态图形 v1): off, busy, wait, ok or error.
+        self.status_state = 'off'
         self.load_error = ''
         self._trial = None
         self._in_flight = False
@@ -155,6 +157,7 @@ class HostTasks(QObject):
                     self._put(replace(binding, applied=False))
         except (ValueError, OSError) as exc:
             self.status = f'设备已读回，本机任务仍待保存：{exc}'
+            self.status_state = 'error'
         if not self.problem and not self._paused and not self._poll.isActive() and not self._in_flight:
             self._poll.start(100)
         self.changed.emit()
@@ -224,6 +227,7 @@ class HostTasks(QObject):
                 self.vm.set_mapping(existing.profile_id, existing.control_id, '', {'type': 'none'})
         self.vm.set_mapping(b.profile_id, control_id, name[:24], self._device_action(b))
         self.status = '正在应用；设备读回后可以试用'
+        self.status_state = 'busy'
         if draft.is_dirty:
             self.vm.prepare_device_write(confirm_after_validation=True)
         else:
@@ -242,6 +246,7 @@ class HostTasks(QObject):
         updated = replace(b, applied=True, pending=b.pending if b.provider == 'extension' else None)
         self._put(updated)
         self.status = '已应用，可以使用' if b.tested else '已应用，请按“开始实体试用”后按一下设备键'
+        self.status_state = 'ok' if b.tested else 'wait'
 
     def arm_trial(self, action_id):
         if self.problem:
@@ -255,12 +260,14 @@ class HostTasks(QObject):
             raise ValueError('当前已有任务正在运行')
         self._trial = action_id
         self.status = f'请按一下{b.control_id.replace("key.", "功能键 ")}，完成首次试用'
+        self.status_state = 'wait'
         self.changed.emit()
 
     def cancel_trial(self):
         if self._trial is not None:
             self._trial = None
             self.status = '试用已暂停，可稍后继续'
+            self.status_state = 'off'
             self.changed.emit()
 
     def set_paused(self, paused):
@@ -292,6 +299,7 @@ class HostTasks(QObject):
                     self.dispatch(event)
         except (ValueError, KeyError, TypeError) as exc:
             self.status = f'电脑任务事件无效：{exc}'
+            self.status_state = 'error'
             self.changed.emit()
         if not self.problem and not self._paused:
             self._poll.start(100)
@@ -302,6 +310,7 @@ class HostTasks(QObject):
             return False
         self._in_flight = False
         self.status = f'电脑任务监听中断：{error}'
+        self.status_state = 'error'
         self.changed.emit()
         if not self.problem and not self._paused:
             self._poll.start(1000)
@@ -313,12 +322,16 @@ class HostTasks(QObject):
         b = next((b for b in self.bindings if b.action_id == event.payload['action_id'] and b.task_token == event.payload['task_token']), None)
         if b is None:
             self.status = '此电脑尚未设置这个任务'
+            self.status_state = 'error'
         elif not b.applied or not self._mapping_matches(b) or self.snapshot.active_profile_id != b.profile_id:
             self.status = '任务配置尚待应用或确认'
+            self.status_state = 'error'
         elif self.running:
             self.status = '当前任务正在运行，不会重复执行'
+            self.status_state = 'busy'
         elif not b.tested and self._trial != b.action_id:
             self.status = '请先在任务设置中开始实体试用'
+            self.status_state = 'wait'
         else:
             trial = self._trial == b.action_id
             self._trial = None
@@ -331,14 +344,19 @@ class HostTasks(QObject):
                     success = result.exit_code == 0 and not result.cancelled and not getattr(result, 'timed_out', False)
                 if getattr(result, 'timed_out', False):
                     self.status = f'任务超时：{b.name}，已完成的操作不会撤销'
+                    self.status_state = 'error'
                 elif getattr(result, 'cancelled', False):
                     self.status = f'已停止：{b.name}，已完成的操作不会撤销'
+                    self.status_state = 'off'
                 elif success and b.provider == 'workflow':
                     self.status = result.message
+                    self.status_state = 'ok'
                 elif success and b.provider == 'script':
                     self.status = f'脚本已正常退出：{b.name}，请检查输出结果'
+                    self.status_state = 'ok'
                 else:
                     self.status = (f'已完成：{b.name}' if success else f'未完成：{b.name} · ' + str(getattr(result, 'message', '') or getattr(result, 'standard_error', '') or '请查看运行详情'))
+                    self.status_state = 'ok' if success else 'error'
                 if success and trial:
                     try:
                         if b.provider == 'workflow':
@@ -347,8 +365,10 @@ class HostTasks(QObject):
                         self._put(replace(b, tested=True))
                     except (ValueError, OSError, StopIteration) as exc:
                         self.status = f'试用完成，但启用保存失败：{exc}'
+                        self.status_state = 'error'
                 self.changed.emit()
             self.status = f'正在运行：{b.name}'
+            self.status_state = 'busy'
             try:
                 if b.provider == 'workflow':
                     d = next(d for d in self.vm.workflow_host.workflows if d.workflow_id == b.target_id)
@@ -360,6 +380,7 @@ class HostTasks(QObject):
                     self._run_extension(b, event, finished)
             except (ValueError, RuntimeError, StopIteration) as exc:
                 self.status = f'无法运行 {b.name}：{exc or "此电脑缺少任务内容"}'
+                self.status_state = 'error'
         self.changed.emit()
 
     def _validate_extension(self, descriptor):
@@ -389,6 +410,7 @@ class HostTasks(QObject):
                 return
             if result.status == 'accepted':
                 self.status = f'正在运行：{b.name}'
+                self.status_state = 'busy'
                 self._extension_timer.start(int(b.pending.get('timeout_ms', 60000)))
                 self.changed.emit()
             else:
@@ -422,6 +444,7 @@ class HostTasks(QObject):
                 if not stopping:
                     timer.start(60_000)
                     self.status = f'正在运行扩展动作：{extension_id}'
+                    self.status_state = 'busy'
             self.changed.emit()
         elif result.status in {'completed', 'failed'}:
             active = self._legacy_actions.get(result.invocation_id)
@@ -434,6 +457,7 @@ class HostTasks(QObject):
                 self._finish_cooperative_stop(extension_id, stopping[0])
             else:
                 self.status = ('扩展动作已完成' if result.status == 'completed' else '扩展动作未完成') + f'：{result.message or extension_id}'
+                self.status_state = 'ok' if result.status == 'completed' else 'error'
                 self.changed.emit()
 
     def _remove_legacy_action(self, invocation_id):
@@ -449,6 +473,7 @@ class HostTasks(QObject):
         if not remaining:
             self._stopping_extensions.pop(extension_id, None)
         self.status = '正在等待其余扩展动作停止…' if self._stopping_extensions else message
+        self.status_state = 'busy' if self._stopping_extensions else 'off'
         self.changed.emit()
 
     def _finish_extension(self, success, message):
@@ -491,6 +516,7 @@ class HostTasks(QObject):
             self._extension_timer.stop()
             invocations.append(self._extension[1])
         self.status = '正在请求扩展停止；若未响应将停用该扩展的全部功能…'
+        self.status_state = 'busy'
         for invocation_id in invocations:
             platform.api.request_cancel_invocation(invocation_id)
 
@@ -500,12 +526,14 @@ class HostTasks(QObject):
                 return
             self._stopping_extensions[extension_id] = (pending[0], True)
             self.status = '正在停用扩展，等待运行进程退出…'
+            self.status_state = 'busy'
             self.changed.emit()
             try:
                 platform.disable_async(extension_id, lambda: self.extension_stopped(extension_id))
             except (ValueError, OSError) as exc:
                 self._stopping_extensions.pop(extension_id, None)
                 self.status = f'无法停止扩展，请重试：{exc}'
+                self.status_state = 'error'
                 self.changed.emit()
 
         QTimer.singleShot(500, self, stop_if_needed)
@@ -528,6 +556,7 @@ class HostTasks(QObject):
             self._finish_extension(False, message)
         if had_action or stopped:
             self.status = '正在等待其余扩展动作停止…' if self._stopping_extensions else message
+            self.status_state = 'busy' if self._stopping_extensions else 'off'
             self.changed.emit()
 
     def ensure_not_bound(self, provider, target_id):

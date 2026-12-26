@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from controller_config.actions import describe_action, mapping_display_name
 from controller_config.appearance import V4_STYLE, V4_TOKENS
+from controller_config.style.tokens import solid_borders
 from controller_config.digital_font import layout_text
 from controller_config.i18n import translate_ui_text
 from controller_config.models import DeviceSnapshot
@@ -71,7 +72,7 @@ _MODEL_MANIFEST = {'source_size': [420, 420],
               'encoder': [20, 280, 130, 390],
               'joystick': [284, 280, 344, 340]}}
 
-DEVICE_SILHOUETTE_STYLE = """
+DEVICE_SILHOUETTE_STYLE = solid_borders("""
 QPushButton#controlKey { background: #f7f7f2; border: 1px solid #aeb3b1; border-radius: 6px; text-align: left; }
 QPushButton#controlKey[mapped="true"] { border: 2px solid #343839; }
 QPushButton#controlKey[role="agent"] { background: #dfeaf5; border: 1px solid #9bb2c9; }
@@ -158,7 +159,7 @@ QPushButton#encoderControl {
     border-width: 2px;
     border-radius: 48px;
 }
-"""
+""")  # opaque borders: see style/tokens.solid_borders
 
 
 @dataclass

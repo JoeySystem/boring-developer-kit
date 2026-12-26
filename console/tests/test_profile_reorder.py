@@ -172,7 +172,11 @@ def _drag(card, dx: int, *, steps: int = 8, release: bool = True) -> None:
 
 
 def _keys(overview):
-    return [card.screen.key if card.screen is not None else "new" for card in overview.cards]
+    def key(card):
+        if card.screen is not None:
+            return card.screen.key
+        return "doubao" if card.objectName() == "modeOverviewDoubao" else "new"
+    return [key(card) for card in overview.cards]
 
 
 @pytest.mark.parametrize("reduced", [False, True])
@@ -183,7 +187,7 @@ def test_dragging_a_card_reorders_the_screens_and_counts_one_unsaved_change(
     stage = _overview(window)
     overview = stage.overview
     assert _keys(overview) == [("normal", 0), ("normal", 1), ("normal", 2), ("codex", None), "new"]
-    assert stage.bar.state().count == 0
+    assert window._view_model.autosave.status.state.value == 'idle'
     first = overview.cards[0]
     pitch = overview.cards[1].x() - first.x()
     _drag(first, pitch * 2, release=False)
@@ -222,7 +226,8 @@ def test_dragging_a_card_reorders_the_screens_and_counts_one_unsaved_change(
     xs = [card.x() for card in stage.overview.cards]
     assert xs == sorted(xs) and len(set(xs)) == len(xs)
     window.render(vm.model)
-    assert _overview(window).bar.state().count == 1   # "1 处没保存"
+    assert vm.draft.is_dirty and len(vm.draft.changes) == 1
+    assert vm.autosave.status.state.value == 'pending'   # written by itself 2 s later
     # Flipping on the Mode page follows the new order; Codex stays last.
     assert window._mode_screens() == [("normal", 1), ("normal", 2), ("normal", 0), ("codex", None)]
     vm.discard_draft()   # 放弃全部改动… puts it back
@@ -292,3 +297,100 @@ def test_a_lifted_card_brightens_its_outline_but_the_card_in_use_keeps_its_green
     in_use = _LiftedCard(picture, QSize(204, 315), host, active=True)
     in_use.set_lift(1.0)
     assert in_use.edge() is None
+
+
+# -- a row wider than the window: no scroll bar, it moves by hand -------------
+
+def _many_screens(contract, count: int = 6):
+    snapshot = _three_screens(contract)
+    config = copy.deepcopy(snapshot.config)
+    base = config["profiles"][0]
+    for profile_id in range(3, count):
+        profile = copy.deepcopy(base)
+        profile["id"], profile["name"] = profile_id, f"Screen {profile_id}"
+        config["profiles"].append(profile)
+    digest = hashlib.sha256(canonical_json_bytes(config)).hexdigest()
+    generation = snapshot.config_result["generation"] + 1
+    return replace(
+        snapshot,
+        config_result={**snapshot.config_result, "config": config, "digest": digest, "generation": generation},
+        hello_config={**snapshot.hello_config, "digest": digest},
+        status={**snapshot.status, "active": {"generation": generation, "digest": digest}},
+    )
+
+
+@pytest.fixture
+def crowded(session, contract, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(motion, "reduces_motion", lambda: True)   # glides land at once
+    window, vm, gateway, *_ = session
+    gateway.snapshot_ready.emit(_many_screens(contract))
+    window._select_configuration_mode("normal")
+    vm.navigate("overview")
+    window._mode_show_overview(True)
+    overview = _overview(window).overview
+    assert overview.max_offset() > 0, "the row must be wider than the window for these tests"
+    return window, vm, overview
+
+
+def _wheel(widget, *, angle=QPoint(0, 0), pixels=QPoint(0, 0)):
+    from PySide6.QtGui import QWheelEvent
+    centre = QPointF(widget.rect().center())
+    event = QWheelEvent(centre, QPointF(widget.mapToGlobal(widget.rect().center())), pixels, angle,
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(widget, event)
+
+
+def test_all_screens_never_shows_a_scroll_bar(crowded):
+    _window, _vm, overview = crowded
+    bar = overview.scroll.horizontalScrollBar()
+    assert overview.scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    assert not bar.isVisible()
+
+
+def test_dragging_the_space_beside_the_cards_moves_the_row(crowded):
+    _window, vm, overview = crowded
+    blank = QPoint(4, overview.title.geometry().bottom() + 4)   # left of the row, under the title
+    _mouse(overview, QEvent.Type.MouseButtonPress, blank)
+    for step in range(1, 9):
+        _mouse(overview, QEvent.Type.MouseMove, blank - QPoint(25 * step, 0))
+    _mouse(overview, QEvent.Type.MouseButtonRelease, blank - QPoint(200, 0), Qt.MouseButton.NoButton)
+    assert overview.offset() == min(200, overview.max_offset())
+    assert not vm.draft.is_dirty
+
+
+def test_a_swipe_and_the_wheel_move_the_row(crowded):
+    _window, _vm, overview = crowded
+    viewport = overview.scroll.viewport()
+    _wheel(viewport, pixels=QPoint(-60, 0))          # two fingers to the left
+    assert overview.offset() == 60
+    _wheel(viewport, angle=QPoint(0, -120))          # one notch of a mouse wheel
+    assert overview.offset() > 60
+
+
+def test_a_card_cut_by_the_edge_slides_in_first_then_a_click_goes_into_it(crowded):
+    _window, _vm, overview = crowded
+    chosen = []
+    overview.screen_chosen.disconnect()
+    overview.screen_chosen.connect(chosen.append)
+    cut = next(card for card in overview.cards if overview.card_is_cut(card))
+    _drag(cut, 0, steps=1)
+    assert chosen == [] and not overview.card_is_cut(cut)   # brought in whole, not opened
+    _drag(cut, 0, steps=1)
+    assert chosen == [cut.screen.key]                     # whole now: a click goes in
+
+
+def test_codex_and_new_cards_drag_the_row_while_screens_still_reorder(crowded):
+    _window, vm, overview = crowded
+    codex = next(card for card in overview.cards if card.screen is not None and card.screen.codex)
+    overview.glide_to(overview.max_offset())
+    _drag(codex, 150)
+    assert not overview.dragging() and overview.offset() < overview.max_offset()
+    assert [p["id"] for p in vm.draft.profiles] == list(range(6))
+    new = overview.cards[-1]
+    assert new.screen is None
+    overview.glide_to(overview.max_offset())
+    assert not overview.card_is_cut(new)                   # 新建一屏 can be reached
+    overview.glide_to(0)
+    first, second = overview.cards[0], overview.cards[1]
+    _drag(first, second.x() - first.x())                   # a screen still reorders
+    assert [p["id"] for p in vm.draft.profiles][:2] == [1, 0]

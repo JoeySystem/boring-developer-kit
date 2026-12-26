@@ -36,3 +36,24 @@ def program_executable(*, compiled=None, argv0: str | None = None,
         if candidate.is_file():
             return str(candidate)
     return executable
+
+
+def stale_program_in_bundle(target: str, current: str) -> bool:
+    """True when ``target`` is a missing file in the same ``.app/Contents/MacOS``
+    as the running program ``current``.
+
+    That is what packaged Console 0.2.x left in its login item and Claude Hooks
+    (Nuitka's nonexistent "python"). Only then is it
+    safe to point them at ``current`` without asking: a copy installed
+    elsewhere, a DIY build or an unpackaged checkout never matches.
+    """
+
+    program = Path(current)
+    macos = program.parent
+    if not (macos.name == "MacOS" and macos.parent.name == "Contents"
+            and macos.parent.parent.suffix == ".app" and program.is_file()):
+        return False
+    stale = Path(target)
+    if not stale.is_absolute() or stale.exists():
+        return False
+    return os.path.realpath(stale.parent) == os.path.realpath(macos)

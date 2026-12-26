@@ -14,12 +14,14 @@ from PySide6.QtWidgets import (
 
 from controller_config import voice_presets
 from controller_config.actions import describe_action, modifier_choice_label
+from controller_config.i18n import translate_ui_text as tr
 from controller_config.models import AppState
 from controller_config.transactions import ConfigTransactionState
 from controller_config.views.action_editor import ShortcutRecorder
 from controller_config.views.ui.dialog import MEDIUM, Dialog
+from controller_config.views.ui.button import Button
 from controller_config.views.voice_practice import VoicePractice
-from controller_config.voice_setup import adapted_voice_action, voice_provider_key
+from controller_config.voice_setup import adapted_voice_action, voice_provider, voice_provider_key
 
 
 def legacy_voice_choices(config):
@@ -30,7 +32,7 @@ def legacy_voice_choices(config):
         mapping = next((item for item in profile.get("mappings", ())
                         if item.get("control_id") == "key.8"), None)
         if mapping is not None:
-            choices.append((f"{name} · Normal", copy.deepcopy(mapping["action"])))
+            choices.append((f"{name} · BORING", copy.deepcopy(mapping["action"])))
         choices.append((f"{name} · Codex", copy.deepcopy(
             profile.get("codex_voice", {"type": "none"}))))
     return choices
@@ -39,10 +41,10 @@ def legacy_voice_choices(config):
 def send_method_text(trigger: str) -> str:
     """B-03: exactly one description of the send method that is in effect."""
     if trigger == "double":
-        return ("发送方式：双击语音键发送 Enter。单击需要等待双击判定，开始／结束听写会有短暂延迟；"
-                "不想要延迟时，可在“自己设置快捷键”中改为“单击启停”。")
-    return ("发送方式：由 11 号键发送。Normal 下 11 号键发送 Enter，Codex 沿用 11 号键的发送功能；"
-            "启用后，Normal 各 Profile 的 11 号键原映射不再触发。")
+        return tr("发送方式：双击语音键发送 Enter。单击需要等待双击判定，开始／结束听写会有短暂延迟；"
+                  "不想要延迟时，可在“自己设置快捷键”中改为“单击启停”。")
+    return tr("发送方式：由 11 号键发送。Normal 下 11 号键发送 Enter，Codex 沿用 11 号键的发送功能；"
+              "启用后，Normal 各 Profile 的 11 号键原映射不再触发。")
 
 
 def _shortcut_label(action: dict, platform: str) -> str:
@@ -50,10 +52,10 @@ def _shortcut_label(action: dict, platform: str) -> str:
     usage = action.get("usage", 0)
     modifiers = sorted(action.get("modifiers") or [])
     if 224 <= usage <= 231 and not modifiers:
-        return modifier_choice_label(usage, platform)
-    key = "空格" if usage == voice_presets.SPACE else describe_action(
+        return tr(modifier_choice_label(usage, platform))
+    key = tr("空格") if usage == voice_presets.SPACE else describe_action(
         {"type": "key", "usage": usage, "modifiers": []}, platform=platform)
-    return "+".join([modifier_choice_label(m, platform) for m in modifiers] + [key])
+    return "+".join([tr(modifier_choice_label(m, platform)) for m in modifiers] + [key])
 
 
 class GlobalVoiceDialog(Dialog):
@@ -88,18 +90,18 @@ class GlobalVoiceDialog(Dialog):
         self.provider.addItem("选择语音软件", "")
         for key, label in voice_presets.software_choices(self._platform):
             self.provider.addItem(label, key)
-        prior = settings.value(voice_provider_key(self._serial, mode="global"), "") if settings is not None else ""
+        prior = voice_provider(settings, self._serial, mode="global", default="")
         self._prior_provider = prior
         if prior and self.provider.findData(prior) < 0:
             # A choice not offered on this platform stays visible, never guessed away.
-            self.provider.addItem(f"{voice_presets.BY_KEY[prior].label if prior in voice_presets.BY_KEY else prior}"
-                                  "（已有手动设置）", prior)
+            self.provider.addItem(tr(voice_presets.BY_KEY[prior].label if prior in voice_presets.BY_KEY else prior)
+                                  + tr("（已有手动设置）"), prior)
         self.provider.setCurrentIndex(max(0, self.provider.findData(prior)))
         layout.addWidget(self.provider)
         self.quick_summary = QLabel(objectName="globalVoiceQuickSummary")
         self.quick_summary.setWordWrap(True)
         layout.addWidget(self.quick_summary)
-        self.advanced = QPushButton("自己设置快捷键", objectName="globalVoiceAdvanced")
+        self.advanced = Button("自己设置快捷键", "text", object_name="globalVoiceAdvanced")
         self.advanced.setCheckable(True)
         layout.addWidget(self.advanced)
 
@@ -110,7 +112,8 @@ class GlobalVoiceDialog(Dialog):
         self.legacy.addItem("请选择旧设置，或重新录制", None)
         old_choices = legacy_voice_choices(snapshot.config)
         if self._saved is not None:
-            self.legacy.addItem("设备当前设置 · " + describe_action(self._saved, platform=self._platform), self._saved)
+            self.legacy.addItem(tr("设备当前设置") + " · " + tr(describe_action(self._saved, platform=self._platform)),
+                                self._saved)
             self.legacy.setCurrentIndex(1)
         else:
             for label, action in old_choices:
@@ -145,7 +148,7 @@ class GlobalVoiceDialog(Dialog):
         layout.addWidget(self.scope)
         self.inspect = None
         if parent is not None and callable(getattr(parent, "_show_draft_changes", None)):
-            self.inspect = QPushButton("查看其他待保存修改", objectName="globalVoiceInspectChanges")
+            self.inspect = Button("查看其他待保存修改", "secondary", object_name="globalVoiceInspectChanges")
             self.inspect.clicked.connect(parent._show_draft_changes)
             layout.addWidget(self.inspect)
         self.confirmed = QCheckBox("同时保存上述其他修改", objectName="globalVoiceConfirmed")
@@ -159,7 +162,7 @@ class GlobalVoiceDialog(Dialog):
         self.setup_hint = QLabel(objectName="globalVoiceSetupHint")
         self.setup_hint.setWordWrap(True)
         layout.addWidget(self.setup_hint)
-        self.open_settings = QPushButton(objectName="globalVoiceOpenSettings")
+        self.open_settings = Button("", "secondary", object_name="globalVoiceOpenSettings")
         self.open_settings.clicked.connect(self._open_settings)
         layout.addWidget(self.open_settings)
         self.practice = VoicePractice(voice_presets.DEFAULT_VOICE_ACTION)
@@ -203,9 +206,9 @@ class GlobalVoiceDialog(Dialog):
             self._recorded = None
             self.advanced.setChecked(bool(provider))
         self._applied_provider = provider if reuse_saved else None
-        self.status.setText("设备当前设置已读回；目标软件效果尚未验证。" if reuse_saved else
-                            "选择语音软件后，应用到设备。" if not provider else
-                            "设备尚未应用这次选择；应用后再设置语音软件的快捷键。")
+        self.status.setText(tr("设备当前设置已读回；目标软件效果尚未验证。" if reuse_saved else
+                               "选择语音软件后，应用到设备。" if not provider else
+                               "设备尚未应用这次选择；应用后再设置语音软件的快捷键。"))
         self._refresh()
 
     def _legacy_changed(self, *_):
@@ -214,7 +217,7 @@ class GlobalVoiceDialog(Dialog):
         if isinstance(source, dict):
             self.trigger.setCurrentIndex(1 if source.get("type") == "key_gesture" else 0)
             if source.get("type") == "none":
-                self.status.setText("这项旧设置使用 Codex 自带语音，不能直接用作跨模式语音快捷键；请重新录制。")
+                self.status.setText(tr("这项旧设置使用 Codex 自带语音，不能直接用作跨模式语音快捷键；请重新录制。"))
         self._refresh()
 
     def candidate(self):
@@ -242,12 +245,13 @@ class GlobalVoiceDialog(Dialog):
         candidate = self.candidate()
         if quick is not None:
             if voice_presets.preset_matches(provider, candidate, self._platform) or candidate is None:
-                summary = quick.summary
+                summary = tr(quick.summary)
                 if provider == "doubao" and candidate is not None:
-                    summary = (f"准备让设备单击{_shortcut_label(candidate, self._platform)}启停豆包语音、"
-                               "双击发送 Enter；先应用到设备，再让豆包的快捷键与之相同。")
+                    summary = tr("准备让设备单击{shortcut}启停豆包语音、双击发送 Enter；先应用到设备，"
+                                 "再让豆包的快捷键与之相同。").format(
+                        shortcut=_shortcut_label(candidate, self._platform))
             else:
-                summary = "请核对录制的快捷键是否为所选语音软件当前使用的键。"
+                summary = tr("请核对录制的快捷键是否为所选语音软件当前使用的键。")
             self.quick_summary.setText(summary)
         else:
             self.quick_summary.clear()
@@ -258,7 +262,7 @@ class GlobalVoiceDialog(Dialog):
         self.send_method.setVisible(bool(provider))
         draft = self._vm.draft
         count = len(draft.changes) if draft is not None else 0
-        self.scope.setText(f"当前另有 {count} 项本地修改；应用语音设置时会一并写入设备。")
+        self.scope.setText(tr("当前另有 {count} 项本地修改；应用语音设置时会一并写入设备。").format(count=count))
         self.scope.setVisible(count > 0)
         if self.inspect is not None:
             self.inspect.setVisible(count > 0)
@@ -268,24 +272,25 @@ class GlobalVoiceDialog(Dialog):
         quick_applied = applied and quick is not None and voice_presets.preset_matches(
             provider, self._saved, self._platform)
         if quick_applied:
-            guide = quick.guide
+            guide = tr(quick.guide)
             if "{shortcut}" in guide:
                 guide = guide.format(shortcut=_shortcut_label(self._saved, self._platform))
-            self.setup_hint.setText(f"设备已设置。接下来：{guide}{voice_presets._DOUBLE_CLICK_GUIDE_TAIL}")
+            self.setup_hint.setText(tr("设备已设置。接下来：{guide}").format(
+                guide=guide + tr(voice_presets._DOUBLE_CLICK_GUIDE_TAIL)))
         elif applied:
-            self.setup_hint.setText("设备已设置。请让语音软件的启停快捷键与设备一致，"
-                                    "再到常用输入框试说话和发送；设备读回不代表目标软件已经响应。")
+            self.setup_hint.setText(tr("设备已设置。请让语音软件的启停快捷键与设备一致，"
+                                       "再到常用输入框试说话和发送；设备读回不代表目标软件已经响应。"))
         else:
             self.setup_hint.clear()
         self.setup_hint.setVisible(applied)
         app = self.settings_app() if applied else None
         software = voice_presets.BY_KEY.get(provider)
         if software is not None:
-            self.open_settings.setText(f"打开{software.label}设置")
+            self.open_settings.setText(tr("打开{app}设置").format(app=tr(software.label)))
         self.open_settings.setVisible(app is not None)
         if applied and app is None and software is not None and software.settings_bundle_ids:
             self.setup_hint.setText(self.setup_hint.text() + "\n"
-                                    + voice_presets.settings_fallback_text(provider, self._platform))
+                                    + tr(voice_presets.settings_fallback_text(provider, self._platform)))
         self.practice.setVisible(quick_applied)
         self.practice.set_action(candidate or voice_presets.preset_action(provider, self._platform)
                                  or voice_presets.DEFAULT_VOICE_ACTION)
@@ -293,24 +298,24 @@ class GlobalVoiceDialog(Dialog):
         ready = (self._vm.model.state is AppState.READY and snapshot is not None
                  and snapshot.identity.get("serial") == self._serial
                  and snapshot.compatibility.get("write") is True
-                 and not self._vm.write_transaction.blocks_editing)
+                 and not self._vm.write_transaction.blocks_device_operations)
         self.save.setEnabled(ready and self._expected is None and (count == 0 or self.confirmed.isChecked())
                              and bool(provider) and candidate is not None)
-        editing = self._expected is None and not self._vm.write_transaction.blocks_editing
+        editing = self._expected is None and not self._vm.write_transaction.blocks_device_operations
         for widget in (self.provider, self.legacy, self.recorder, self.trigger, self.confirmed, self.advanced):
             widget.setEnabled(editing)
 
     def _open_settings(self):
         app = self.settings_app()
         if app is None:
-            self.status.setText(voice_presets.settings_fallback_text(self.provider.currentData(), self._platform))
+            self.status.setText(tr(voice_presets.settings_fallback_text(self.provider.currentData(), self._platform)))
             return
         if self._platform == voice_presets.MACOS:
             opened = QProcess.startDetached("/usr/bin/open", [str(app)])[0]
         else:
             opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(app)))
         if not opened:
-            self.status.setText(voice_presets.settings_fallback_text(self.provider.currentData(), self._platform))
+            self.status.setText(tr(voice_presets.settings_fallback_text(self.provider.currentData(), self._platform)))
 
     def _save(self):
         action = self.candidate()
@@ -318,7 +323,7 @@ class GlobalVoiceDialog(Dialog):
             return
         provider = self.provider.currentData()
         if adapted_voice_action(action, provider, voice_presets.sys_platform_of(self._platform)) != action:
-            self.status.setText("此快捷键不适用于所选语音工具，请录制该工具支持的启停快捷键。")
+            self.status.setText(tr("此快捷键不适用于所选语音工具，请录制该工具支持的启停快捷键。"))
             return
         snapshot = self._vm.model.snapshot
         if (snapshot is not None and action == snapshot.config.get("voice_action")
@@ -326,7 +331,7 @@ class GlobalVoiceDialog(Dialog):
             if self._settings is not None:
                 self._settings.setValue(voice_provider_key(self._serial, mode="global"), provider)
                 self._settings.sync()
-            self.status.setText("设备当前设置已读回；目标软件效果尚未验证。")
+            self.status.setText(tr("设备当前设置已读回；目标软件效果尚未验证。"))
             self._applied_provider = provider
             self._prior_provider = provider
             self._refresh()
@@ -335,15 +340,15 @@ class GlobalVoiceDialog(Dialog):
         self._pending_provider = provider
         try:
             self._vm.set_global_voice(action)
-            self._vm.prepare_device_write(confirm_after_validation=True)
+            self._vm.write_now()
             self._write_started = True
         except ValueError as exc:
             self._expected = None
             self._write_started = False
             self._pending_provider = None
-            self.status.setText(str(exc))
+            self.status.setText(tr(str(exc)))
         else:
-            self.status.setText("正在写入并等待设备读回；目标软件效果未验证。")
+            self.status.setText(tr("正在写入并等待设备读回；目标软件效果未验证。"))
         self._refresh()
 
     def _device_changed(self, *_):
@@ -353,7 +358,7 @@ class GlobalVoiceDialog(Dialog):
             if (self._write_started and transaction.state is ConfigTransactionState.ACTIVE
                     and snapshot is not None and transaction.candidate_config == snapshot.config
                     and snapshot.config.get("voice_action") == self._expected):
-                self.status.setText("设备已写入并读回；请用实体 8 号键在目标软件试用，目标软件效果尚未验证。")
+                self.status.setText(tr("设备已写入并读回；请用实体 8 号键在目标软件试用，目标软件效果尚未验证。"))
                 self._saved = copy.deepcopy(self._expected)
                 self._applied_provider = self._pending_provider
                 self._prior_provider = self._pending_provider
@@ -367,13 +372,13 @@ class GlobalVoiceDialog(Dialog):
             elif transaction.state in {ConfigTransactionState.FAILED,
                                        ConfigTransactionState.CONFLICT,
                                        ConfigTransactionState.UNKNOWN}:
-                self.status.setText(transaction.message)
+                self.status.setText(tr(transaction.message))
                 self._expected = None
                 self._write_started = False
                 self._pending_provider = None
         self._refresh()
 
     def reject(self):
-        if self._vm.write_transaction.blocks_editing:
+        if self._vm.write_transaction.blocks_device_operations:
             return
         super().reject()

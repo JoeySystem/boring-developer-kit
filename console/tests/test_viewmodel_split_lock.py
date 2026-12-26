@@ -200,7 +200,7 @@ def scenario_disconnect_backoff(contract, _tmp_path):
 
     run = Run(contract)
     # The golden trace was captured with the A-07 backoff; macOS now scans
-    # Bluetooth every second (SH-005, test_reconnect_recovery covers it).
+    # Bluetooth every second (support case, test_reconnect_recovery covers it).
     run.vm._connection.RECONNECT_FULL_SCAN_DELAYS_MS = full_scan_delays_ms("win32")
     run.ready(_usb(contract))
     run.gateway.disconnected.emit("cable removed")

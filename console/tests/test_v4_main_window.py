@@ -28,9 +28,10 @@ def console(qtbot, contract):
     window.resize(1280, 800)
     vm.start()
     qtbot.waitUntil(lambda: vm.model.state is AppState.READY)
+    # First connection plays one search round and the found clip first (design decision A1).
     qtbot.waitUntil(
         lambda: window.findChild(QScrollArea, "overviewScroll") is not None,
-        timeout=2000,
+        timeout=6000,
     )
     yield window, vm
     vm.shutdown()
@@ -265,4 +266,4 @@ def test_old_ble_firmware_preserves_workspace_and_shows_usb_recovery(console, qt
     assert stage.device.labels()
     bar = stage.bar.state()
     assert bar.right == 'offline' and not bar.can_save
-    assert not stage.bar.save.isVisible() and not stage.bar.enable.isVisible()
+    assert not stage.bar.enable.isVisible()

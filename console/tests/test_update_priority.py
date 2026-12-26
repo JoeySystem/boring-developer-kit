@@ -29,12 +29,12 @@ def test_failure_and_snooze_release_priority(update_session, tmp_path):
     button = window._nav_buttons['settings']
     updater.publish('available', version='0.2.0')
     button.click()
-    ui.action.click()
+    ui.card_action()
     updater.publish('failed', version='0.2.0', message='network unavailable')
     assert button.accessibleName() == 'Settings'
     assert button.text() == ('' if button.property('compactNavigation') else 'Settings')
     assert button.firmware_notice_visible()
-    assert not ui.row.isHidden()  # Software retry remains accessible.
+    assert ui._failed and ui.action_text == '重新检查'  # Software retry stays in the card.
     updater.publish('available', version='0.2.0')
     ui.snooze_update()
     assert button.accessibleName() == 'Settings'

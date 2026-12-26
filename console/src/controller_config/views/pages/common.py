@@ -9,6 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QSizePolicy, QVBoxLayout
 
+from controller_config.firmware_release import firmware_version_label
 from controller_config.models import DeviceSnapshot
 from controller_config.views.digital_label import Boring5RLabel
 
@@ -87,7 +88,7 @@ def planned_tool_facts(
         False: "当前构建未要求签名",
     }.get(signature_required, "未报告")
     return (
-        f"当前固件版本：{snapshot.versions.get('firmware', '—')}。",
+        f"当前固件版本：{firmware_version_label(snapshot.versions.get('firmware'), snapshot.versions.get('build_id'))}。",
         f"当前构建：{snapshot.versions.get('build_id', '未提供')}。",
         f"固件签名能力：{signature_label}。",
         "更新前必须核对 product_id、hardware_id、版本、大小与软件包 manifest。",

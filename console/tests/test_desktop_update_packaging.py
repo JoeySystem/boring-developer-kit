@@ -183,7 +183,7 @@ def test_native_packaging_defaults_to_distinct_custom_install_identity():
     assert 'BUILD_ORIGIN=${BORING_CONSOLE_BUILD_ORIGIN:-custom}' in macos
     assert 'BORING Console DIY' in macos
     assert 'com.boring.console.diy' in macos
-    assert 'BORING-Console-DIY-macOS-unsigned' in macos
+    assert 'PRODUCT_BASENAME="BORING-Console-DIY"' in macos
     assert 'build/macos/$BUILD_ORIGIN' in macos
     assert 'stage_app_build.py' in macos
     assert '--origin "$BUILD_ORIGIN"' in macos

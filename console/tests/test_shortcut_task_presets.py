@@ -76,7 +76,8 @@ def test_native_and_external_switch_preserves_custom_shortcut(qtbot, contract):
     assert editor._purpose.itemData(1) == "voice"
     assert editor.set_purpose("native")
     assert editor.set_purpose("voice")
-    assert editor.action() == {"type": "key_gesture", "usage": 104, "double_usage": 40}
+    # The firmware factory Key 8: Right Option/Alt + Space, double-press Enter.
+    assert editor.action() == {"type": "key_gesture", "usage": 44, "modifiers": [230], "double_usage": 40}
     assert editor.set_purpose("native")
     assert editor.action() == shortcut
     assert editor._purpose.currentData() == "native"

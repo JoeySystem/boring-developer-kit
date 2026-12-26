@@ -24,7 +24,7 @@ TOTAL_READING = cs.CHANNEL_S + cs.IDENTITY_S + cs.STATUS_S + cs.CONFIG_READ_S
 
 
 def _walk(steps: ConnectionSteps, *, reading: bool, at: float = 0.0) -> None:
-    """A Bluetooth handshake with SH-005's typical times (seconds from `at`)."""
+    """A Bluetooth handshake with support case's typical times (seconds from `at`)."""
     steps.step("connect", "bluetooth", at)
     steps.step("channel_open", "", at + 1.0)
     steps.step("send", "HELLO", at + 1.0)

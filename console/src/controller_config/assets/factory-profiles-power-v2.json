@@ -1,0 +1,264 @@
+{
+ "_about": "Firmware factory key maps of the two built-in screens (Power V2), key 8 left out: it has had several factory versions. Copied from the firmware's default config (firmware/components/config_store/default_config_matrix12_power_v2.json); tests/test_default_keys.py checks they stay equal. Used to tell an unchanged factory screen.",
+ "profiles": {
+  "Codex macOS": {
+   "key.1": {
+    "type": "key",
+    "usage": 17,
+    "modifiers": [
+     227
+    ]
+   },
+   "key.2": {
+    "type": "key",
+    "usage": 14,
+    "modifiers": [
+     227
+    ]
+   },
+   "key.3": {
+    "type": "key",
+    "usage": 42,
+    "modifiers": []
+   },
+   "key.4": {
+    "type": "key",
+    "usage": 40,
+    "modifiers": []
+   },
+   "key.5": {
+    "type": "key",
+    "usage": 41,
+    "modifiers": []
+   },
+   "key.6": {
+    "type": "key",
+    "usage": 40,
+    "modifiers": [
+     225
+    ]
+   },
+   "key.7": {
+    "type": "key",
+    "usage": 7,
+    "modifiers": [
+     224,
+     225
+    ]
+   },
+   "encoder.ccw": {
+    "type": "mouse",
+    "button": 0,
+    "x": 0,
+    "y": 0,
+    "wheel": 1,
+    "pan": 0
+   },
+   "encoder.cw": {
+    "type": "mouse",
+    "button": 0,
+    "x": 0,
+    "y": 0,
+    "wheel": -1,
+    "pan": 0
+   },
+   "encoder.press": {
+    "type": "key",
+    "usage": 77,
+    "modifiers": []
+   },
+   "joystick.up": {
+    "type": "key",
+    "usage": 75,
+    "modifiers": []
+   },
+   "joystick.down": {
+    "type": "key",
+    "usage": 78,
+    "modifiers": []
+   },
+   "joystick.left": {
+    "type": "key",
+    "usage": 47,
+    "modifiers": [
+     225,
+     227
+    ]
+   },
+   "joystick.right": {
+    "type": "key",
+    "usage": 48,
+    "modifiers": [
+     225,
+     227
+    ]
+   },
+   "joystick.press": {
+    "type": "key",
+    "usage": 81,
+    "modifiers": [
+     227
+    ]
+   },
+   "key.9": {
+    "type": "key",
+    "usage": 29,
+    "modifiers": [
+     227
+    ]
+   },
+   "key.10": {
+    "type": "key",
+    "usage": 29,
+    "modifiers": [
+     225,
+     227
+    ]
+   },
+   "key.11": {
+    "type": "key",
+    "usage": 6,
+    "modifiers": [
+     227
+    ]
+   },
+   "key.12": {
+    "type": "key",
+    "usage": 25,
+    "modifiers": [
+     227
+    ]
+   }
+  },
+  "Codex Windows": {
+   "key.1": {
+    "type": "key",
+    "usage": 17,
+    "modifiers": [
+     224
+    ]
+   },
+   "key.2": {
+    "type": "key",
+    "usage": 14,
+    "modifiers": [
+     224
+    ]
+   },
+   "key.3": {
+    "type": "key",
+    "usage": 42,
+    "modifiers": []
+   },
+   "key.4": {
+    "type": "key",
+    "usage": 40,
+    "modifiers": []
+   },
+   "key.5": {
+    "type": "key",
+    "usage": 41,
+    "modifiers": []
+   },
+   "key.6": {
+    "type": "key",
+    "usage": 40,
+    "modifiers": [
+     225
+    ]
+   },
+   "key.7": {
+    "type": "key",
+    "usage": 7,
+    "modifiers": [
+     224,
+     225
+    ]
+   },
+   "encoder.ccw": {
+    "type": "mouse",
+    "button": 0,
+    "x": 0,
+    "y": 0,
+    "wheel": 1,
+    "pan": 0
+   },
+   "encoder.cw": {
+    "type": "mouse",
+    "button": 0,
+    "x": 0,
+    "y": 0,
+    "wheel": -1,
+    "pan": 0
+   },
+   "encoder.press": {
+    "type": "key",
+    "usage": 77,
+    "modifiers": [
+     224
+    ]
+   },
+   "joystick.up": {
+    "type": "key",
+    "usage": 75,
+    "modifiers": []
+   },
+   "joystick.down": {
+    "type": "key",
+    "usage": 78,
+    "modifiers": []
+   },
+   "joystick.left": {
+    "type": "key",
+    "usage": 47,
+    "modifiers": [
+     224,
+     225
+    ]
+   },
+   "joystick.right": {
+    "type": "key",
+    "usage": 48,
+    "modifiers": [
+     224,
+     225
+    ]
+   },
+   "joystick.press": {
+    "type": "key",
+    "usage": 77,
+    "modifiers": [
+     224
+    ]
+   },
+   "key.9": {
+    "type": "key",
+    "usage": 29,
+    "modifiers": [
+     224
+    ]
+   },
+   "key.10": {
+    "type": "key",
+    "usage": 28,
+    "modifiers": [
+     224
+    ]
+   },
+   "key.11": {
+    "type": "key",
+    "usage": 6,
+    "modifiers": [
+     224
+    ]
+   },
+   "key.12": {
+    "type": "key",
+    "usage": 25,
+    "modifiers": [
+     224
+    ]
+   }
+  }
+ }
+}

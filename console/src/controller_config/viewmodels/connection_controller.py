@@ -35,7 +35,7 @@ def full_scan_delays_ms(platform: str) -> tuple[int, ...]:
     A-07 capped it at 5 s because every scan created a new CBCentralManager.
     The macOS finder now reuses one shared manager and only reads the system's
     connected list, so idle Macs look for a Bluetooth link on every 1 s
-    reconnect tick (SH-005); a cap between ticks would round up to 2 s.
+    reconnect tick (support case); a cap between ticks would round up to 2 s.
     Windows starts a PowerShell WinRT query per scan, so it keeps 5 s.
     """
     if platform == "darwin":
@@ -103,7 +103,7 @@ class ConnectionController(QObject):
         self.usb_probe_timer = QTimer(self)
         self.usb_probe_timer.setInterval(2000)
         self.usb_probe_timer.timeout.connect(self.probe_usb_handoff)
-        # SH-005 connection timing: when the scan that is still waiting for
+        # support case connection timing: when the scan that is still waiting for
         # results began, and the scan + pick marks of the port being opened.
         self._scan_mark: TimingMark | None = None
         self._discovery_marks: tuple[str, tuple[TimingMark, ...]] = ("", ())

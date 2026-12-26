@@ -3,6 +3,7 @@ from PySide6.QtCore import Qt, QPoint, QRect
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QWidget, QVBoxLayout, QScrollArea, QPushButton
 
+from controller_config.views.ui.menu import Menu
 from controller_config.style.sheets import application_stylesheet
 from controller_config.views.action_editor import ShortcutRecorder
 from controller_config.views.actions import ActionsPage
@@ -65,6 +66,22 @@ def test_pages_do_not_hide_horizontal_content(session, qtbot, tmp_path, page, wi
     assert window.grab().save(str(tmp_path / f'{page}-{width}.png'))
 
 
+def _wait_until_steady(read, *, quiet_ms=250, timeout_ms=3000):
+    """Process events until `read()` has not changed for quiet_ms (or timeout_ms ran out)."""
+    import time
+    from PySide6.QtWidgets import QApplication
+    start = changed = time.monotonic()
+    last = read()
+    while (now := time.monotonic()) - start < timeout_ms / 1000:
+        QApplication.processEvents()
+        time.sleep(0.01)
+        value = read()
+        if value != last:
+            last, changed = value, now
+        elif now - changed >= quiet_ms / 1000:
+            return
+
+
 @pytest.mark.parametrize('language', ['zh_CN', 'en_US', 'ja_JP'])
 def test_open_inspector_and_profile_menu_fit(session, qtbot, tmp_path, language, monkeypatch):
     window, vm, _gateway, _snapshot, _store = session
@@ -72,11 +89,16 @@ def test_open_inspector_and_profile_menu_fit(session, qtbot, tmp_path, language,
     window.resize(1280, 720)
     window.show()
     window._select_physical_control('key.9')
-    qtbot.wait(100)
+    body = window.findChild(QScrollArea, 'mappingEditorBody')
+    # The card's view changes width twice in its first ~170 ms (a scroll bar comes and goes);
+    # typing the long shortcut in the middle of that left the content 4 px wider than the view.
+    # A fixed 100 ms was not always enough under load (flaky; with no fixed
+    # wait it failed every time). Wait until the widths hold still instead (real time, so it
+    # does not lean on qtbot.wait).
+    _wait_until_steady(lambda: (body.viewport().width(), body.widget().width()))
     recorder = window.findChild(ShortcutRecorder)
     recorder._preview.setText('Ctrl+Shift+Alt+D')
-    qtbot.wait(30)
-    body = window.findChild(QScrollArea, 'mappingEditorBody')
+    _wait_until_steady(lambda: (body.viewport().width(), body.widget().width()))
     assert body.widget().width() <= body.viewport().width(), [(w.objectName(), type(w).__name__, w.minimumSizeHint().width()) for w in body.widget().findChildren(QWidget) if w.isVisible() and w.minimumSizeHint().width() > 220]
     assert recorder.rect().contains(recorder._capture.geometry())
     body.ensureWidgetVisible(recorder._capture, 0, 0)
@@ -91,11 +113,11 @@ def test_open_inspector_and_profile_menu_fit(session, qtbot, tmp_path, language,
     assert stage.rect().contains(host)
     assert card.width() <= host.width()
     assert not host.intersects(stage.bar.geometry())
-    # The editor's own apply and save buttons are hidden; the bar's save takes over once typed.
+    # The editor's own apply and save buttons are hidden; once typed the bar says it is written by itself.
     window.findChild(QWidget, 'mappingShortNameEditor').setText('fit')
     qtbot.wait(30)
-    button = stage.bar.save
-    assert button.isVisible() and button.width() >= button.sizeHint().width()
+    label = stage.bar.status_text
+    assert label.isVisible() and label.width() >= label.sizeHint().width()
     assert stage.rect().contains(stage.bar.geometry())
     assert window.findChild(QPushButton, 'saveMappingDraft').isHidden()
     assert body.widget().width() <= body.viewport().width(), [(w.objectName(), type(w).__name__, w.minimumSizeHint().width()) for w in body.widget().findChildren(QWidget) if w.isVisible() and w.minimumSizeHint().width() > 220]
@@ -117,12 +139,12 @@ def test_open_inspector_and_profile_menu_fit(session, qtbot, tmp_path, language,
     more = next(card.more for card in overview.cards if card.more is not None)
     opened = []
 
-    class RecordingMenu(QMenu):   # PySide6 ignores QMenu.exec patched on the class itself
+    class RecordingMenu(Menu):   # PySide6 ignores Menu.exec patched on the class itself
         def exec(self, pos=None, *_args):  # noqa: A003 - Qt's name
             opened.append((self, pos))
 
     with monkeypatch.context() as scope:
-        scope.setattr(main_window_module, 'QMenu', RecordingMenu)
+        scope.setattr(main_window_module, 'Menu', RecordingMenu)
         more.click()
     assert len(opened) == 1
     menu, pos = opened[0]

@@ -157,7 +157,7 @@ def test_origin_ui_locales_and_manual_restore(qtbot,qapp,contract,tmp_path,langu
         assert button.property('buttonRole') == 'secondary'
         assert source.downloads == []
         assert not any(c.name.startswith('FW_') for c in gateway.commands)
-        assert window._firmware_update_footer.isHidden()
+        assert window._firmware_update_ui.offer() is None
     else:
         if vm.remote_firmware.state.value != 'checking':
             window.findChild(QPushButton, 'checkRemoteFirmware').click()

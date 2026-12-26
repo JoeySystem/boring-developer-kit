@@ -143,7 +143,7 @@ class BootstrapSession:
         self._config_compatibility_error: BootstrapError | None = None
         self._maintenance_error: BootstrapError | None = None
         # "device" after a GET_CONFIG read, "cache" when HELLO's digest
-        # matched the configuration saved on this computer (SH-005).
+        # matched the configuration saved on this computer (support case).
         self.config_source = ""
         self.finished = False
 

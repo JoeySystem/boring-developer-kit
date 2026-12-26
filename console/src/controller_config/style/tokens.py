@@ -1,31 +1,32 @@
 """Console visual tokens: the only place UI code takes colours and type sizes from.
 
-Values are exactly what the interface used on 2026-11-18 (完整整合版 84e70797),
-gathered without merging look-alike values: choosing which near-identical
-colours to merge is a design decision (the designer), not a refactor. Names say
-what a value is for, so a later change happens here once.
+Values started as exactly what the interface used then (完整整合版
+), gathered without merging look-alike values: choosing which
+near-identical values to merge is a design decision, not a refactor.
+the designer's 全界面刻度 answers then merged the
+card backgrounds, font sizes and weights, and corner radii: see the type and
+corner radius sections below. Names say what a value is for, so a later change
+happens here once.
 
 Stylesheets use the string values through `QSS` (see `stylesheet`);
 painted widgets use the same constants directly, e.g. `QColor(TEXT_PRIMARY)`
 or `QColor(*SHELL_CAPSULE_FILL)` for the RGBA tuples.
 
-Not here yet, on purpose: the old `APP_STYLE` layers in views/main_window.py
-(step 3 of the style foundation plan), the device model renderings (being
-redrawn) and the onboarding theme.
+Not here yet, on purpose: the device model renderings (being redrawn).
 """
 from __future__ import annotations
 
+import re
 from string import Template
 
 # -- surfaces ---------------------------------------------------------------
-SURFACE_BASE = "#1C1B19"            # window and card background
+SURFACE_BASE = "#1C1B19"            # window background only (design decision: no longer a card background)
+SURFACE_CARD = "#1E1D1A"            # every card: old cards, wall tiles, banners (design decision, 全界面刻度 第 1 件)
 SURFACE_1 = "#232220"               # disabled controls, progress track, multi-line inputs
 SURFACE_2 = "#2B2A27"               # controls: buttons, inputs, chips
 SURFACE_3 = "#34322E"               # control hover, slider groove
-SURFACE_FOCUS = "#221F1B"           # focus card
-SURFACE_WIDGET = "#242320"          # widget card, menus, combo popups
+SURFACE_WIDGET = "#242320"          # menus, combo popups (not a card background any more, design decision)
 SURFACE_SELECTED = "#3A3833"        # selected menu / list item
-SURFACE_PROMPT_DIRECTION = "#514F46"  # idle direction button on the prompt preview
 SURFACE_PROMPT_EDITOR = "#252420"   # prompt body editor
 SURFACE_EVENT_LOG = "#171814"       # prompt event log
 SURFACE_ACCENT_DISABLED = "#3B332E"  # disabled primary button
@@ -85,7 +86,7 @@ MENUBAR_TEXT_RESET = MENUBAR_TEXT_WINDOW           # reset time on the right of 
 # -- settings wall (views/settings_wall.py; the designer's 11-17 design) ----------
 # The wall's cream is the window's cream (#EFEAE0, the firmware owner 11-19, design ticket B).
 # The wall's green still differs slightly from STATUS_OK.
-WALL_TILE = "#1E1D1A"                   # tile background
+WALL_TILE = SURFACE_CARD                # tile background
 WALL_CHIP = "#2B2926"                   # icon well in a tile
 WALL_TEXT = TEXT_PRIMARY               # tile text; the cream selected fill
 WALL_RAIL = "#2E2E2D"                   # knob colour inside rail icons
@@ -103,7 +104,7 @@ LANGUAGE_KEY_SELECTED = WALL_TEXT        # the selected key is cream all over
 LANGUAGE_KEY_TEXT = WALL_ICON            # glyph and name on an unselected key
 LANGUAGE_KEY_TEXT_SELECTED = WALL_TEXT_ON_CREAM
 LANGUAGE_KEY_HEIGHT = 112                # at most; shrinks with the wall
-LANGUAGE_KEY_RADIUS = 14
+LANGUAGE_KEY_RADIUS = 16                 # a small block inside a card (design decision: 14 → 16)
 LANGUAGE_KEY_GAP = 8
 FONT_LANGUAGE_GLYPH = 28                 # 文 / A / あ
 LANGUAGE_FILL_MS = 480                   # “点阵长满”: 1.5 × the dot slider's 0.32 s settle
@@ -111,7 +112,6 @@ LANGUAGE_FILL_PITCH = 7                  # dot spacing while the cream grows or 
 # BORING orbital logo as a watermark under 设备信息 (design decision item 1; 2026-09-15 frozen geometry)
 ORBITAL_MARK = WALL_CHIP                 # same as the icon well: reads as an emboss
 ORBITAL_MARK_HEIGHT = 150                # at most; shrinks when the tile is small
-WALL_DIALOG = "#262522"                 # settings card dialog
 WALL_TAG_BORDER = "rgba(255, 255, 255, 66)"
 WALL_RULE = "rgba(255, 255, 255, 18)"
 WALL_BUTTON_BORDER = "rgba(255, 255, 255, 61)"
@@ -126,6 +126,13 @@ WALL_LAMP_FILL = (255, 255, 255, 10)
 # -- dot matrix slider (the designer 11-18 final: every slider in the Console) -----
 DOT_SLIDER_LIT = WALL_TEXT               # dots up to the value
 DOT_SLIDER_UNLIT = "#4A4843"             # dots past the value
+# The number box with a dot bar (views/ui/dot_number_field.py, design decision "A 点阵拖动条"):
+# the bar asks for up to this many columns (fewer fit in a narrow box), sits this far from the number, the box keeps the
+# 16 px side padding of every text box.
+DOT_FIELD_COLUMNS = 64
+DOT_FIELD_GAP = 12
+DOT_FIELD_PADDING = 16
+DOT_FIELD_TEXT_MIN = 40       # the number's least width, so stacked boxes line their bars up
 
 # -- progress ring and dot row (进度条点阵样式 定稿 v1, design decision) -------------
 # Progress is a ring of dots (views/ui/progress_ring.py); readings and demos are
@@ -136,23 +143,21 @@ PROGRESS_RING_PAUSED = TEXT_SECONDARY    # "等着": lit dots and the number tur
 PROGRESS_RING_FAILED = ACCENT            # "没做成": every lit dot turns orange (the designer 11-20 真屏验收)
 PROGRESS_RING_LOW = ACCENT               # quota ring: lit dots when the quota is nearly used up
 PROGRESS_RING_NUMBER_MEDIUM = 16         # number in the 48 ring
-PROGRESS_RING_NUMBER_SMALL = 12.5        # number in the 36 ring
+PROGRESS_RING_NUMBER_SMALL = 12          # number in the 36 ring (design decision: 12.5 → 12)
 QUOTA_LOW_PERCENT = 20                   # quota ring turns orange at or below this much left (no value in the spec; Agent's pick)
 DOT_ROW_LIT = ACCENT                     # one row of dots: the reading / demo step
 DOT_ROW_UNLIT = DOT_SLIDER_UNLIT
 
-LEGACY_MODE_CONTROLS_SELECTED = "#574130"  # selected item in the control picker dialog
-
 # -- dialogs (the designer B direction v0.4 final) ----------------------------------
-DIALOG_SURFACE = SURFACE_1               # dialog card
+DIALOG_SURFACE = SURFACE_1               # dialog card, one step brighter than a card (#232220, design decision)
 DIALOG_EDGE = (239, 234, 224, 26)        # 1 px cream outline at 10%
 DIALOG_SCRIM = (0, 0, 0, 115)            # 45% black over the main window
-RADIUS_LIST_ROW = 18                     # a list row or choice card inside a dialog (B v0.4 数值表: 列表的一行和勾选卡圆角 18)
+RADIUS_LIST_ROW = 16                     # a list row or choice card inside a dialog (B v0.4 said 18; design decision: 18 → 16)
 # 选别的动作… (Mode页 两个弹窗 v0, 2026-11-20)
 OTHER_ACTION_TILE_OFF = "#262523"        # a kind greyed out for now
 OTHER_ACTION_REASON = "#C98A5A"          # why it is greyed (orange-brown)
 NOTICE_WARN_FILL = "#3A2A1F"             # the orange-triangle notice box in a dialog
-RADIUS_NOTICE = 14
+RADIUS_NOTICE = 16                       # notice / help / status box inside a dialog (design decision: small blocks 16)
 # 设置语音输入… 的操作演示 (Mode页 两个弹窗 v0, 10): a white stage, as in the dialog draft's guide.
 VOICE_STAGE = "#F8F8F8"
 VOICE_STAGE_INK = "#1A1916"
@@ -236,7 +241,7 @@ PROMPT_STEP_DIAMETER = 17
 PROMPT_STEP_WELL = "#2B2926"
 PROMPT_STEP_TEXT = TEXT_SECONDARY        # number on an idle step (the draft's muted ink)
 PROMPT_STEP_HOT = ACCENT                 # the current step's circle, white number
-FONT_PROMPT_STEP = 10.5                  # bold; painted only
+FONT_PROMPT_STEP = 11                    # semibold; painted only (design decision: 10.5 → 11)
 
 # -- pop-up menu (views/ui/menu.py; Prompt 页 定稿 v1 `.menu`) --------------------
 MENU_SURFACE = "#262522"
@@ -278,7 +283,11 @@ MODE_BASE_HEIGHT = 532              # design 640 tall minus the 108 above the pa
 MODE_BACKGROUND = SURFACE_BASE
 MODE_WORD_DOT = SURFACE_2           # NORMAL / CODEX behind the device
 MODE_WORD_SCALE = 7                 # BORING 5R at 7x: dot 14, pitch 21
-MODE_FLOOR_DOT = TOP_VIEW_BODY      # the dot floor under the device, at its brightest
+MODE_FLOOR_DOT = TOP_VIEW_BODY      # the darkest dots of the connect sheet (mode_motion)
+# The dot floor at its brightest: cream at 22 %,
+# so on the window's glass it is always a step lighter than what is behind, light desk or
+# dark (the old opaque #3A3936 all but vanished on the glass, and went darker than a light one).
+MODE_FLOOR_DOT_LIGHT = (239, 234, 224, 56)
 MODE_FLOOR_PITCH = 13
 MODE_FLOOR_DOT_SIZE = 2.4
 MODE_SWEEP_DOT = "#DCD6CB"         # the brightest dots of the sheet that wells up on connecting (06)
@@ -322,34 +331,70 @@ MODE_BATTERY_LOW = ACCENT           # 20% and below
 MODE_BATTERY_LOW_FROM = 20
 
 # -- type -------------------------------------------------------------------
-FONT_FAMILY = '"HarmonyOS Sans SC", ".AppleSystemUIFont", "PingFang SC", sans-serif'
+# Nine sizes and three weights for the whole Console (design decision, 全界面刻度 第 5 件:
+# "都按推荐"). Every font size in a stylesheet or a painted font is one
+# of FONT_SCALE (a page that scales with the window, like Mode, picks its base size
+# from it); every weight is one of FONT_WEIGHTS. tests/test_style_scale.py checks both.
+# HarmonyOS is not bundled yet, so a Mac draws .AppleSystemUIFont / PingFang and a
+# Windows PC Microsoft YaHei UI (Chinese, Japanese kana) / Segoe UI instead of Qt's default.
+FONT_FAMILY = '"HarmonyOS Sans SC", ".AppleSystemUIFont", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif'
+FONT_MICRO = 11         # tags, eyebrows, counts (old 10 / 10.5 / 11.5 merge here)
+FONT_CAPTION = 12       # notes, muted lines (old 12.5 merges here)
 FONT_BODY = 13
-FONT_CAPTION = 12
 FONT_ROW_TITLE = 14
-FONT_EMPHASIS = 15
-FONT_MODULE_TITLE = 18
+FONT_EMPHASIS = 15      # card and tile titles (old 21 card titles come down to this)
+FONT_SECTION = 16       # group names
+FONT_MODULE_TITLE = 18  # dialog titles
 FONT_PAGE_TITLE = 22
-FONT_ONBOARDING_TITLE = 26  # the guide's title, as on the spec (design ticket 答复第 2 件)
-MENUBAR_FONT_SMALL = 11
-MENUBAR_FONT_TINY = 10
-MENUBAR_FONT_BODY = 13
-FONT_TAG = 11           # small capsule tag (settings wall "测试" tag, views/settings_wall.py wallTag)
-FONT_PROMPT_PREVIEW = 11.5  # body preview in a prompt direction cell (Prompt 页 定稿 v1); painted only
+FONT_DISPLAY = 28       # version numbers, big numbers, the guide's title
+FONT_SCALE = (FONT_MICRO, FONT_CAPTION, FONT_BODY, FONT_ROW_TITLE, FONT_EMPHASIS,
+              FONT_SECTION, FONT_MODULE_TITLE, FONT_PAGE_TITLE, FONT_DISPLAY)
+WEIGHT_REGULAR = 400
+WEIGHT_MEDIUM = 500
+WEIGHT_SEMIBOLD = 600   # the boldest weight: 650～800 all came down to this
+FONT_WEIGHTS = (WEIGHT_REGULAR, WEIGHT_MEDIUM, WEIGHT_SEMIBOLD)
+FONT_ONBOARDING_TITLE = FONT_DISPLAY  # the guide's title: 28 (was 26)
+MENUBAR_FONT_SMALL = FONT_MICRO
+MENUBAR_FONT_TINY = FONT_MICRO        # the plan name in the menu bar panel (was 10)
+MENUBAR_FONT_BODY = FONT_BODY
+FONT_TAG = FONT_MICRO   # small capsule tag (settings wall "测试" tag, views/settings_wall.py wallTag)
+FONT_PROMPT_PREVIEW = FONT_MICRO  # body preview in a prompt direction cell (the Prompt page design said 11.5); painted only
 FONT_FAMILY_MONO = '"SF Mono", Menlo, Consolas, monospace'  # activity log in the prompt diagnostics (spec: 等宽小字)
 
 # -- corner radius ------------------------------------------------------------
-RADIUS_CARD = 25        # window, cards, multi-line inputs
+# Big blocks (design decision, 全界面刻度 第 7 件 ①): a card is 20 like a wall tile; the window
+# and a dialog stay 25. Small blocks inside a card or dialog are all 16 (第 7 件 ②; the
+# Prompt direction cells keep their own). tests/test_style_scale.py checks these.
+RADIUS_WINDOW = 25      # the window (0 in full screen)
+RADIUS_DIALOG = 25      # a dialog card
+RADIUS_CARD = 20        # every card and wall tile (old cards were 25)
+RADIUS_BLOCK = 16       # a block inside a card: list row, notice, log box, multi-line input
 RADIUS_CONTROL = 20     # buttons, single-line inputs, combo boxes
 MENUBAR_RADIUS_BUTTON = 7
 RADIUS_CONTROL_SMALL = 17   # small in-row button, half its height (dialog B v0.4: 高 34、圆角 17)
 RADIUS_TAG = 6              # small capsule tag (wallTag)
 RADIUS_SEGMENT = 18         # segmented control track (screen rotation, appearance.py displayRotationControl)
 RADIUS_SEGMENT_OPTION = 14  # one option inside it
+# A link-style small button ("了解更多 ›", "详情 ›"…): 20 high with its 1 px clear border, so its Tab ring is a capsule
+# with half that radius; the 8 each side keep the round ends off the letters (-27-03 B6).
+LINK_BUTTON_HEIGHT = 20
+RADIUS_LINK_BUTTON = LINK_BUTTON_HEIGHT // 2
+LINK_BUTTON_PADDING_X = 8
 
 # -- control heights (shared components in views/ui/) ---------------------------
 CONTROL_HEIGHT = 40         # buttons (dialog B v0.4: 高 40、圆角 20、最窄 88), inputs
+# An input or a drop-down in an editor card is at most this wide, at the left, not the full row
+# (高级自定义 输入框收窄). Buttons follow their words.
+FIELD_MAX_WIDTH = 420
 CONTROL_HEIGHT_SMALL = 34   # small in-row button (dialog B v0.4)
 CONTROL_HEIGHT_OUTLINED = CONTROL_HEIGHT - 2  # min/max-height of an outlined button: its 1 px border makes it 40 (07 单第 16 件)
+CONTROL_HEIGHT_SMALL_OUTLINED = CONTROL_HEIGHT_SMALL - 2
+# A button is at least 88 wide in all (dialog B v0.4). QSS min-width is the content box,
+# without the side padding and the border, so the sheet asks for what is left of 88.
+BUTTON_MIN_WIDTH = 88
+BUTTON_PADDING_X = 18
+BUTTON_MIN_CONTENT = BUTTON_MIN_WIDTH - 2 * BUTTON_PADDING_X          # filled buttons: no border
+BUTTON_MIN_CONTENT_OUTLINED = BUTTON_MIN_CONTENT - 2                  # the outline is 1 px a side
 BLE_HELP_MODEL_SIZE = 320   # the 3D device in 「如何用设备切换」 (design ticket 答复第 2 件: 420 → about 320)
 ROUND_ARROW_SIZE = 32       # the cream round arrow at a settings tile's top right (灯光页 v0.2)
 PROMPT_SAVE_INNER = CONTROL_HEIGHT - 2  # Prompt "保存到设备": 40 tall with its 1 px outline, corners RADIUS_CONTROL
@@ -368,7 +413,7 @@ RADIUS_STATUS_BAR_PILL = 14
 # Qt stylesheet sizes are the content box, without the 1 px outline: outer size minus 2.
 STATUS_BAR_ROUND_INNER = STATUS_BAR_ROUND - 2
 STATUS_BAR_PILL_INNER = STATUS_BAR_PILL_HEIGHT - 2
-RADIUS_DIAGNOSTICS_LOG = 14     # the activity log box in the diagnostics dialog (measured on the spec)
+RADIUS_DIAGNOSTICS_LOG = 16     # the activity log box in the diagnostics dialog (spec 14; design decision: 14 → 16)
 
 # -- legacy (old APP_STYLE layers, moved from views/main_window.py in step 3c) --
 # Still in effect, each used where the comment says. Values unchanged; these
@@ -388,7 +433,6 @@ LEGACY_MODE_NORMAL_BORDER = "#665154"  # QFrame#modeNormal border
 LEGACY_MODE_CODEX_BORDER = "#526d8d"  # QFrame#modeCodex border
 LEGACY_STATUS_READY_COLOR = "#9ed6b6"  # QLabel#statusReady color
 LEGACY_STATUS_WARN_COLOR = "#ffb29f"  # QLabel#statusWarn color; QLabel#statusWarn[compactStatus="true"] color
-LEGACY_PROFILE_PILL_BORDER = "#67403a"  # QPushButton#profilePill border
 LEGACY_APP_RELEASE_SUMMARY_TITLE_COLOR = "#fff0e6"  # QLabel#appReleaseSummaryTitle color
 LEGACY_APP_RELEASE_HIGHLIGHT_COLOR = "#d5cbc4"  # QLabel#appReleaseHighlight color
 LEGACY_ROLE_HUMAN_COLOR = "#efe4dd"  # QLabel#roleHuman color
@@ -400,8 +444,6 @@ LEGACY_ROLE_AGENT_BORDER_LEFT = "#7196c4"  # QFrame#roleAgent border-left; QLabe
 LEGACY_ROLE_CONTEXT_COLOR = "#f7eee8"  # QLabel#roleContext color
 LEGACY_ROLE_CONTEXT_BACKGROUND = "#171113"  # QLabel#roleContext background
 LEGACY_ROLE_CONTEXT_BORDER_LEFT = "#d6c9c1"  # QFrame#roleContext border-left; QLabel#roleContext border-left
-LEGACY_PROMPT_DIRECTION_CARD_COLOR = "#eee3dc"  # QPushButton#promptDirectionCard color
-LEGACY_MENU_BACKGROUND = "#211719"  # QMenu background
 LEGACY_INPUT_DIALOG_COLOR = "#f5f5f7"  # QInputDialog QLabel color; QInputDialog QLineEdit color; QInputDialog QPushButton color; QLabel#lightingLevelValue color; QLabel#pageTitle color; QMes
 LEGACY_INPUT_DIALOG_BACKGROUND = "rgba(12, 12, 14, 220)"  # QInputDialog QLineEdit background
 LEGACY_INPUT_DIALOG_BACKGROUND_2 = "rgba(255, 255, 255, 18)"  # QInputDialog QPushButton background
@@ -409,7 +451,6 @@ LEGACY_INPUT_DIALOG_BORDER_COLOR = "rgba(255, 255, 255, 42)"  # QInputDialog QPu
 LEGACY_WINDOW_CHROME_TITLE_COLOR = "rgba(235, 235, 245, 150)"  # QLabel#extensionPlatformStatus color; QLabel#shortcutRecorderHeading color; QLabel#shortcutRecorderMessage color; QLabel#windowChromeTitle color
 LEGACY_NAVIGATION_CAPSULE_BORDER_COLOR = "rgba(255, 255, 255, 34)"  # QFrame#navigationCapsule border-color; QPushButton#promptDirectionCard border-color
 LEGACY_SHELL_EDITION_COLOR = "rgba(235, 235, 245, 138)"  # QLabel#shellEdition color
-LEGACY_SETTINGS_ROW_BORDER_BOTTOM = "rgba(255, 255, 255, 22)"  # QFrame#settingsRow border-bottom
 LEGACY_TOP_METRIC_BORDER_LEFT = "rgba(255, 255, 255, 26)"  # QFrame#topMetric border-left
 LEGACY_MODE_NORMAL_BACKGROUND = "rgba(255, 255, 255, 24)"  # QFrame#modeNormal background
 LEGACY_MODE_NORMAL_BORDER_COLOR = "rgba(255, 255, 255, 38)"  # QFrame#modeNormal border-color
@@ -417,7 +458,6 @@ LEGACY_MODE_CODEX_BACKGROUND = "rgba(74, 110, 155, 88)"  # QFrame#modeCodex back
 LEGACY_MODE_CODEX_BORDER_COLOR = "rgba(133, 174, 222, 92)"  # QFrame#modeCodex border-color
 LEGACY_STATUS_READY_TRUE_COLOR = "#8fd3a8"  # QLabel#statusReady[compactStatus="true"] color
 LEGACY_STATUS_ERROR_TRUE_COLOR = "#ffaaa2"  # QLabel#statusError[compactStatus="true"] color
-LEGACY_MESSAGE_BOX_BACKGROUND_COLOR = "#252527"  # QMessageBox background-color
 LEGACY_MESSAGE_BOX_BACKGROUND = "#3a3a3c"  # QMessageBox QPushButton background
 LEGACY_MESSAGE_BOX_BORDER = "rgba(255, 255, 255, 44)"  # QMessageBox QPushButton border
 LEGACY_MESSAGE_BOX_HOVER_BACKGROUND = "#48484a"  # QMessageBox QPushButton:hover background
@@ -425,10 +465,6 @@ LEGACY_MESSAGE_BOX_HOVER_BORDER_COLOR = "rgba(255, 255, 255, 74)"  # QMessageBox
 LEGACY_NAV_ICON_BUTTON_COLOR = "rgba(224, 222, 211, 148)"  # QPushButton#navIconButton color
 LEGACY_NAV_ICON_BUTTON_TRUE_COLOR = "rgba(255, 254, 248, 245)"  # QPushButton#navIconButton[active="true"] color
 LEGACY_TOP_BAR_BORDER_BOTTOM = "rgba(225, 238, 244, 22)"  # QFrame#topBar border-bottom
-LEGACY_DEVICE_PANEL_NAME_COLOR = "#f2f1e8"  # QLabel#devicePanelName color
-LEGACY_DEVICE_PANEL_VALUE_COLOR = "rgba(244, 243, 234, 220)"  # QLabel#devicePanelValue color
-LEGACY_DEVICE_STATUS_ROW_BORDER_TOP = "rgba(228, 226, 211, 24)"  # QFrame#deviceStatusRow border-top
-LEGACY_DEVICE_STAGE_NAME_COLOR = "rgba(217, 218, 208, 105)"  # QLabel#deviceStageName color
 LEGACY_ROLE_HUMAN_BORDER_TOP = "rgba(228, 226, 211, 26)"  # QFrame#roleHuman border-top
 LEGACY_ROLE_HUMAN_COLOR_2 = "rgba(236, 235, 226, 190)"  # QFrame#roleHuman QLabel color
 LEGACY_OPEN_ONBOARDING_GUIDE_BACKGROUND = "rgba(245, 244, 236, 10)"  # QPushButton#openOnboardingGuide background; QPushButton#secondary background
@@ -437,14 +473,9 @@ LEGACY_OPEN_ONBOARDING_GUIDE_HOVER_BACKGROUND = "rgba(245, 244, 236, 24)"  # QPu
 LEGACY_OPEN_ONBOARDING_GUIDE_HOVER_BORDER_COLOR = "rgba(245, 244, 236, 86)"  # QPushButton#openOnboardingGuide:hover border-color
 LEGACY_OPEN_ONBOARDING_GUIDE_PRESSED_BACKGROUND = "rgba(255, 106, 0, 54)"  # QPushButton#openOnboardingGuide:pressed background
 LEGACY_OPEN_ONBOARDING_GUIDE_PRESSED_BORDER_COLOR = "rgba(255, 106, 0, 112)"  # QPushButton#openOnboardingGuide:pressed border-color
-LEGACY_BLE_SLOTS_DISCLOSURE_COLOR = "#b8b6ad"  # QPushButton#bleSlotsDisclosure color
-LEGACY_BLE_SLOTS_DISCLOSURE_HOVER_BACKGROUND = "rgba(245, 244, 236, 12)"  # QPushButton#bleSlotsDisclosure:hover background
-LEGACY_BLE_SLOTS_DISCLOSURE_HOVER_COLOR = "#ece8de"  # QPushButton#bleSlotsDisclosure:hover color
 LEGACY_PRIMARY_BORDER_COLOR = "#FF8C3A"  # QPushButton#primary border-color
 LEGACY_SECONDARY_BORDER_COLOR = "rgba(245, 244, 236, 36)"  # QPushButton#secondary border-color
 LEGACY_CARD_BACKGROUND = "rgba(19, 20, 18, 210)"  # QFrame#card background
-LEGACY_CONFIGURATION_MODE_TAB_CHECKED_BACKGROUND = "rgba(255, 106, 0, 46)"  # QPushButton#configurationModeTab:checked background
-LEGACY_CONFIGURATION_MODE_TAB_CHECKED_BORDER_COLOR = "rgba(255, 106, 0, 92)"  # QPushButton#configurationModeTab:checked border-color
 LEGACY_GROUP_BOX_BACKGROUND = "rgba(19, 20, 18, 116)"  # QGroupBox background
 LEGACY_GROUP_BOX_TITLE_COLOR = "rgba(239, 238, 229, 198)"  # QGroupBox::title color
 
@@ -475,9 +506,10 @@ PAGE_STAGGER_MS = 200                    # last card starts this much later than
 
 # Banners slide in from the right (-15 第 3 处, 丙-3) and line up with the wall (-08 第 4 件).
 BANNER_OVERSHOOT = 10                    # slides about 10 past its place, then back
-BANNER_SAVED_HIDE_MS = 1600              # "已存进设备" stays this long, then goes (-15 第 1 处)
-BANNER_SAVED_RISE = 6                    # ... fading out while rising this much
+AUTOSAVE_WRITTEN_HOLD_MS = 2500          # the capsule's green check stays this long, then goes (design decision B; check on a real screen)
+BANNER_SAVED_RISE = 6                    # Banner.rise_out fades out while rising this much
 BANNER_FAILED_HIDE_MS = 4000             # "豆包没有响应" goes by itself after 4 s (-15 第 2 处)
+BANNER_KEY8_KEPT_HIDE_MS = 5000          # key 8 "已保留……" goes by itself after a few seconds
 # A banner changing what it says changes length like the iPhone Dynamic Island
 # (the designer 11-20 真屏验收): the pill stretches or shrinks with a small bounce, the
 # old words fade first and the new ones come in once there is room.
@@ -523,6 +555,9 @@ TILE_SHADOW_OFFSET = 6                   # ... cast this far down
 # 中 0.26 s; no black shadow (it hardly showed on the dark page), the outline brightens one
 # step instead, the same step as a wall tile lying open over its neighbour (design decision).
 OVERVIEW_LIFT_SCALE = 1.04               # a picked-up card grows this much
+# 新建一屏's dashed outline: cream at 14 %, which is TOP_VIEW_BODY on the old dark fill and keeps
+# the same contrast on the window's glass now that 全部方案 has no fill.
+OVERVIEW_NEW_EDGE = (239, 234, 224, 36)
 OVERVIEW_LIFT_EDGE = WALL_EDGE_RAISED    # ... and its outline brightens to this (from MODE_BAR_EDGE)
 OVERVIEW_LIFT_MS = MOTION_SHORT_MS       # picking it up
 OVERVIEW_SETTLE_MS = MOTION_MEDIUM_MS    # putting it down, and the others making room
@@ -541,6 +576,21 @@ CONNECT_STEPS_TEXT_RISE = 6                  # how far words move while they fad
 CONNECT_STEPS_CHECK_MS = 120                 # ring all lit → green check
 CONNECT_STEPS_RING = 36                      # the 16-dot ring (design decision)
 CONNECT_STEPS_HEAD_GLOW_FLOOR = 0.5          # the reached dot breathes no dimmer than half lit
+# The connection page while no device is connected, or the first read went wrong
+# (没连设备页 方案 A "用 A"): the picture stops on the found clip's first
+# frame (same angle, every key dark), dims and draws a little smaller and higher so the
+# line, notes and buttons below have room. Values from the v0.1 draft.
+CONNECTION_REST_DIM = 0.38          # SURFACE_BASE laid over the picture at this opacity
+CONNECTION_REST_SHRINK = 0.14       # the picture draws this much smaller
+CONNECTION_REST_LIFT = 40           # ... and this many px higher (in a 640 px high window)
+CONNECTION_REST_EDGE = 140          # soft edges where the smaller picture meets the window (px at 640)
+CONNECTION_REST_TEXT_WIDTH = 600    # the official-recovery note wraps at this width
+CONNECTION_REST_BUTTON_MIN = 150    # the rescan button never shrinks below this (draft)
+# Over the Mode page while its device is shown disconnected: the reconnect row floats at the
+# top right instead of pushing the stage down; its line wraps at this width.
+CONNECTION_FLOAT_MESSAGE_MAX = 420
+CONNECTION_REST_MS = MOTION_MEDIUM_MS   # 中 0.26 s: searching → stopped, and back
+
 # The cream "蓝牙连接" button folds into the round button where it stands when connecting
 # starts: same spring as the steps cell; its words are gone in the first part, the cream
 # turns round-button grey over the next.
@@ -556,9 +606,80 @@ QSS = {
 
 
 def stylesheet(template: str) -> str:
-    """Fill `$NAME` / `${NAME}` placeholders in a QSS template from the tokens.
+    """Fill `$NAME` / `${NAME}` placeholders in a QSS template from the tokens,
+    then make every border colour opaque (see solid_borders).
 
     `Template` keeps QSS braces intact; an unknown name raises KeyError, so a
     typo fails at import instead of silently painting nothing.
     """
-    return Template(template).substitute(QSS)
+    return solid_borders(Template(template).substitute(QSS))
+
+
+# -- opaque borders ----------------------------------
+# A QSS border with border-radius is painted as four arcs and four straight
+# pieces; where two pieces meet the same pixels are painted twice. With a
+# translucent colour those pixels come out brighter: the white dots and the
+# uneven arc the designer saw on every capsule and card. Mixed in advance with the
+# surface under it, the colour is opaque and every piece paints the same.
+_RULE = re.compile(r"([^{}]*)\{([^{}]*)\}")
+_RGBA = re.compile(r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)")
+_BORDER_DECLARATION = re.compile(r"(border(?:-(?:top|right|bottom|left))?(?:-color)?\s*:)([^;}]*)")
+_BACKGROUND = re.compile(r"background(?:-color)?\s*:\s*([^;}]*)")
+_PSEUDO = re.compile(r"::?[a-z-]+(?:\([^)]*\))?")
+
+
+def _hex(value: str) -> tuple[int, int, int] | None:
+    match = re.fullmatch(r"#([0-9a-fA-F]{6})", value.strip())
+    return tuple(int(match.group(1)[i:i + 2], 16) for i in (0, 2, 4)) if match else None
+
+
+def mix_over(colour: tuple[int, int, int, int], under: tuple[int, int, int]) -> str:
+    """`colour` (r, g, b, alpha 0–255) laid over the opaque `under`, as #RRGGBB."""
+    alpha = colour[3] / 255
+    return "#" + "".join(f"{round(colour[i] * alpha + under[i] * (1 - alpha)):02X}" for i in range(3))
+
+
+def _surface(value: str, under: tuple[int, int, int]) -> tuple[int, int, int] | None:
+    """What a `background:` value leaves on screen over `under`; None when it is not a colour."""
+    value = value.strip()
+    if value == "transparent":
+        return under
+    rgba = _RGBA.fullmatch(value)
+    if rgba:
+        return _hex(mix_over(tuple(int(part) for part in rgba.groups()), under))
+    return _hex(value)
+
+
+def solid_borders(qss: str, under: str = SURFACE_CARD) -> str:
+    """Replace every rgba() border colour in `qss` by the opaque colour it shows.
+
+    It is mixed over the rule's own background, over the background an earlier
+    rule gave the same selector (for :hover and the like), or else over `under`,
+    the surface the widgets sit on (a card, unless the caller says otherwise).
+    """
+    fallback = _hex(under)
+    known: dict[str, tuple[int, int, int]] = {}
+
+    def rule(match: re.Match) -> str:
+        selectors, body = match.group(1), match.group(2)
+        if "/*" in selectors:   # a comment in front of the selectors
+            selectors_only = selectors.split("*/")[-1]
+        else:
+            selectors_only = selectors
+        keys = [_PSEUDO.sub("", part).strip() for part in selectors_only.split(",")]
+        background = _BACKGROUND.search(body)
+        surface = _surface(background.group(1), fallback) if background else None
+        if surface is not None and not _PSEUDO.search(selectors_only):
+            for key in keys:
+                known[key] = surface
+        if surface is None:
+            surface = next((known[key] for key in keys if key in known), fallback)
+
+        def border(declaration: re.Match) -> str:
+            value = _RGBA.sub(lambda c: mix_over(tuple(int(p) for p in c.groups()), surface),
+                              declaration.group(2))
+            return declaration.group(1) + value
+
+        return selectors + "{" + _BORDER_DECLARATION.sub(border, body) + "}"
+
+    return _RULE.sub(rule, qss)

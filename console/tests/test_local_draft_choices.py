@@ -97,6 +97,9 @@ def test_quit_handles_mapping_input_before_export(session, monkeypatch, navigate
     monkeypatch.setattr(window, "_export_configuration", lambda *_: exported.append(copy.deepcopy(vm.draft.config)) or True)
     monkeypatch.setattr(window, "_confirm_discard_screen_icons", lambda: True)
     monkeypatch.setattr(window, "_confirm_discard_ble_names", lambda: True)
+    # The input could not be written (failed / offline); waiting for a write in
+    # flight is test_autosave_ui.
+    monkeypatch.setattr(window, "_autosave_must_finish", lambda: False)
     event = QCloseEvent()
     window.closeEvent(event)
     assert event.isAccepted() is (choice != QMessageBox.Cancel)

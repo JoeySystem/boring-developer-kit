@@ -179,7 +179,7 @@ class DiagnosticsSession:
         self._append(str(category) or "LINK", normalized)
 
     def record_connect_timing(self, marks: tuple[TimingMark, ...]) -> None:
-        """SH-005: how long the last successful connection took, per step."""
+        """support case: how long the last successful connection took, per step."""
         self._connect_timing = tuple(marks)
         summary = timing_summary(self._connect_timing)
         if summary:

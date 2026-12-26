@@ -18,7 +18,8 @@ import sys
 import tempfile
 from typing import Any, Callable
 
-from controller_config.program_path import program_executable
+from controller_config.child_process import no_console_window
+from controller_config.program_path import program_executable, stale_program_in_bundle
 
 
 BASE_EVENTS = (
@@ -173,7 +174,7 @@ def _detect_claude() -> tuple[str | None, str | None, str]:
         result = subprocess.run([executable, "--version"], stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 timeout=2, check=False, text=True,
-                                env=_probe_environment(executable))
+                                env=_probe_environment(executable), **no_console_window())
         match = re.search(r"(?<!\d)(\d+\.\d+\.\d+)(?!\d)", result.stdout)
         if result.returncode != 0 or match is None:
             return executable, None, "无法读取 Claude Code 版本。"
@@ -558,7 +559,7 @@ class ClaudeHookInstallation:
                 problem = "Claude Code 设置禁用了用户 Hooks；BORING 不会修改此策略。"
         except (OSError, ValueError, TypeError) as error:
             problem = str(error)
-        notes = ["开发中，待真实 Hook → USB → 灯光/震动联合验收。"]
+        notes: list[str] = []
         if detection_note:
             notes.append(detection_note)
         if executable and not version:
@@ -566,11 +567,9 @@ class ClaudeHookInstallation:
         if version and _version_tuple(version) < STOP_FAILURE_VERSION:
             notes.append("此版本不支持 StopFailure；不会把普通工具失败误报为终止错误。")
         if host_platform == "windows-native":
-            notes.append("Windows 原生链路未验证；旧版 Claude 需 Git Bash，不能改用 WSL 代跑。")
+            notes.append("旧版 Claude 需 Git Bash，不能改用 WSL 代跑。")
         elif host_platform == "wsl":
-            notes.append("WSL 链路未验证；仅连接本 WSL 的本地接收端，不转发到 Windows 控制台。")
-        elif host_platform == "linux":
-            notes.append("Linux 链路未验证。")
+            notes.append("仅连接本 WSL 的本地接收端，不转发到 Windows 控制台。")
         if missing_targets:
             notes.append(MISSING_TARGET_WARNING)
         elif points_elsewhere:
@@ -608,6 +607,20 @@ class ClaudeHookInstallation:
         _write_object(self.settings_path, settings)
         _write_object(self.record_path, self._record_payload(recorded))
         return self.inspect()
+
+    def heals_silently(self, inspection: ClaudeHookInspection) -> bool:
+        """True when installed Hooks only start missing files in this app bundle.
+
+        Packaged 0.2.x pointed them at Nuitka's nonexistent "<MacOS>/python";
+        install() then repoints exactly BORING's own
+        entries without asking. Hooks of another copy, a moved Console or a
+        source checkout still wait for the user's "修复".
+        """
+        if not inspection.installed or inspection.problem or not inspection.missing_targets:
+            return False
+        current = _launcher_args(self.endpoint_path)[0]
+        return all(stale_program_in_bundle(target, current)
+                   for target in inspection.missing_targets)
 
     def uninstall(self) -> ClaudeHookInspection:
         recorded = self._recorded()

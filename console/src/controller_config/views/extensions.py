@@ -20,12 +20,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from controller_config.views.ui import notice
+from controller_config.views.ui.disclosure import Disclosure
+from controller_config.views.ui.button import Button
+from controller_config.style import tokens
 from controller_config.extensions.development_prompt import (
     build_extension_development_prompt,
 )
@@ -38,6 +40,7 @@ from controller_config.extensions.proposals import ProposalState
 from controller_config.extensions.runtime import ExtensionRuntimeState
 from controller_config.i18n import translate_ui_text
 from controller_config.views.v4_widgets import V4Card
+from controller_config.views.ui.dot_number_field import DotNumberField
 
 if TYPE_CHECKING:
     from controller_config.viewmodels.main import MainViewModel
@@ -108,10 +111,10 @@ class ExtensionsPage(QScrollArea):
             row.addWidget(label, 1)
             guide_layout.addLayout(row)
         guide.hide()
-        guide_toggle = QPushButton("自己开发扩展", objectName="extensionDevelopmentGuide")
+        guide_toggle = Button("自己开发扩展", "text", object_name="extensionDevelopmentGuide")
         guide_toggle.setCheckable(True)
         guide_toggle.toggled.connect(guide.setVisible)
-        heading.addWidget(guide_toggle)
+        heading.addWidget(guide_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         heading.addWidget(guide)
         note = QLabel(
             "Console 自带 Python 运行器；不会自动安装第三方依赖。请按作者说明准备依赖，导入后启用并检查实际输出。",
@@ -129,13 +132,13 @@ class ExtensionsPage(QScrollArea):
             "复制 AI 开发提示词", objectName="copyExtensionDevelopmentPrompt"
         )
         copy_prompt.clicked.connect(self._copy_development_prompt)
-        actions.addWidget(copy_prompt)
+        actions.addWidget(copy_prompt, 0, Qt.AlignmentFlag.AlignRight)
         self._import_zip_button = QPushButton(
             "导入 ZIP", objectName="importExtensionPackage"
         )
         self._import_zip_button.setProperty("buttonRole", "primary")
         self._import_zip_button.clicked.connect(self._import_zip)
-        actions.addWidget(self._import_zip_button)
+        actions.addWidget(self._import_zip_button, 0, Qt.AlignmentFlag.AlignRight)
         actions.addStretch(1)
         summary_layout.addLayout(actions, 0)
         layout.addWidget(summary)
@@ -159,6 +162,7 @@ class ExtensionsPage(QScrollArea):
         )
         self._import_directory_button.clicked.connect(self._import_directory)
         import_row.addWidget(self._import_directory_button)
+        import_row.addStretch(1)   # buttons as wide as their words
         catalog_layout.addLayout(import_row)
         workspace.addWidget(catalog, 2)
 
@@ -187,21 +191,24 @@ class ExtensionsPage(QScrollArea):
 
         details_layout.addWidget(QLabel("选择要运行的动作", objectName="inspectorTitle"))
         self._action = QComboBox(objectName="extensionAction")
-        details_layout.addWidget(self._action)
+        self._action.setMaximumWidth(tokens.FIELD_MAX_WIDTH)
+        details_layout.addWidget(self._action, 0, Qt.AlignmentFlag.AlignLeft)
         task_row = QHBoxLayout()
         self._task_control = QComboBox(objectName="extensionPhysicalControl")
-        task_row.addWidget(self._task_control, 1)
+        self._task_control.setMaximumWidth(tokens.FIELD_MAX_WIDTH)
+        task_row.addWidget(self._task_control)
         self._apply_task = QPushButton("应用到设备", objectName="extensionApplyTask")
         self._apply_task.clicked.connect(self._apply_host_task)
         task_row.addWidget(self._apply_task)
         self._trial_task = QPushButton("开始实体试用", objectName="extensionTrial")
         self._trial_task.clicked.connect(self._arm_task_trial)
         task_row.addWidget(self._trial_task)
+        task_row.addStretch(1)
         details_layout.addLayout(task_row)
         run_settings = QPushButton("运行设置", objectName="extensionRunSettingsToggle")
         run_settings.setCheckable(True)
-        details_layout.addWidget(run_settings)
-        self._task_timeout = QSpinBox(objectName="extensionTaskTimeout")
+        details_layout.addWidget(run_settings, 0, Qt.AlignmentFlag.AlignLeft)
+        self._task_timeout = DotNumberField(objectName="extensionTaskTimeout")
         self._task_timeout.setRange(1, 3600)
         self._task_timeout.setValue(60)
         self._task_timeout.setPrefix(translate_ui_text("最长运行 "))
@@ -214,7 +221,7 @@ class ExtensionsPage(QScrollArea):
         details_layout.addWidget(self._task_status)
         legacy_toggle = QPushButton("旧提示词绑定", objectName="extensionLegacyBindingToggle")
         legacy_toggle.setCheckable(True)
-        details_layout.addWidget(legacy_toggle)
+        details_layout.addWidget(legacy_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         self._legacy_binding = QWidget(objectName="extensionLegacyBinding")
         binding_row = QHBoxLayout(self._legacy_binding)
         binding_row.setContentsMargins(0, 0, 0, 0)
@@ -229,6 +236,7 @@ class ExtensionsPage(QScrollArea):
         for prompt_id in sorted(set(view_model.prompt_trigger_choices) | bound_slots):
             self._prompt_slot.addItem(f"提示词槽位 {prompt_id}", prompt_id)
         self._prompt_slot.currentIndexChanged.connect(self._refresh_binding)
+        self._prompt_slot.setMaximumWidth(tokens.FIELD_MAX_WIDTH)
         binding_row.addWidget(self._prompt_slot)
         self._bind = QPushButton("绑定", objectName="extensionBindAction")
         self._bind.clicked.connect(self._bind_action)
@@ -236,6 +244,7 @@ class ExtensionsPage(QScrollArea):
         self._unbind = QPushButton("解除绑定", objectName="extensionUnbindAction")
         self._unbind.clicked.connect(self._unbind_action)
         binding_row.addWidget(self._unbind)
+        binding_row.addStretch(1)
         details_layout.addWidget(self._legacy_binding)
         self._binding_status = QLabel(objectName="muted")
         self._binding_status.setWordWrap(True)
@@ -250,27 +259,20 @@ class ExtensionsPage(QScrollArea):
         proposal_layout = QVBoxLayout(proposal_card)
         proposal_layout.setContentsMargins(24, 20, 24, 22)
         proposal_layout.setSpacing(10)
-        self._proposal_toggle = QToolButton(objectName="extensionProposalDisclosure")
-        self._proposal_toggle.setText("配置变更提案审阅")
-        self._proposal_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self._proposal_toggle.setArrowType(Qt.RightArrow)
-        self._proposal_toggle.setCheckable(True)
+        proposal_contents = QWidget(objectName="extensionProposalContents")
+        proposal_contents.setVisible(False)
+        # The shared words-only disclosure, a link-like button like "更多信息"; the unstyled
+        # QToolButton drew a square system button (design decision B7).
+        self._proposal_toggle = Disclosure("配置变更提案审阅", proposal_contents,
+                                           object_name="extensionProposalDisclosure")
         proposal_heading = QHBoxLayout()
         proposal_heading.addWidget(self._proposal_toggle)
         self._proposal_count = QLabel("0", objectName="extensionProposalCount")
         proposal_heading.addWidget(self._proposal_count)
         proposal_heading.addStretch(1)
         proposal_layout.addLayout(proposal_heading)
-        proposal_contents = QWidget(objectName="extensionProposalContents")
-        proposal_contents.setVisible(False)
         proposal_contents_layout = QVBoxLayout(proposal_contents)
         proposal_contents_layout.setContentsMargins(0, 8, 0, 0)
-        self._proposal_toggle.toggled.connect(proposal_contents.setVisible)
-        self._proposal_toggle.toggled.connect(
-            lambda expanded: self._proposal_toggle.setArrowType(
-                Qt.DownArrow if expanded else Qt.RightArrow
-            )
-        )
         proposal_workspace = QHBoxLayout()
         self._proposal_list = QListWidget(objectName="extensionProposalList")
         self._proposal_list.currentItemChanged.connect(self._proposal_selected)
@@ -308,7 +310,7 @@ class ExtensionsPage(QScrollArea):
         log_layout.addWidget(self._run_status)
         self._log_toggle = QPushButton("查看详情", objectName="extensionLogToggle")
         self._log_toggle.setCheckable(True)
-        log_layout.addWidget(self._log_toggle)
+        log_layout.addWidget(self._log_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         self._logs = QPlainTextEdit(objectName="extensionRunLog")
         self._logs.setReadOnly(True)
         self._logs.setMaximumBlockCount(200)

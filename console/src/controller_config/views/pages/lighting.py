@@ -2,8 +2,8 @@
 
 Layout and controls live in :class:`PreferencesEditor` (the designer, 灯光页排法二
 v0.4); this page builds it for the current draft, wires the live preview, the
-screen icon dialog and the window's save banner, and saves the editor's values
-into the draft.
+screen icon dialog, and moves the editor's values into the draft: autosave
+writes them 2 s after the last change (design decision B; no 保存到设备).
 
 The main window keeps its per-route cache for this route (reusing a built page
 while the draft and its values are unchanged), so the page offers build() and
@@ -35,7 +35,6 @@ from controller_config.i18n import (
 )
 from controller_config.lighting_preview import LightingPreviewStatus
 from controller_config.models import AppState, DeviceSnapshot
-from controller_config.save_banner_state import SaveFlow
 from controller_config.viewmodels.main import MainViewModel
 from controller_config.views.device_silhouette import MATRIX12_AGENT_STATUS_KEYS, MATRIX12_HARDWARE_IDS
 from controller_config.views.preferences_editor import PreferencesEditor
@@ -43,7 +42,7 @@ from controller_config.views.screen_glyph_editor import ScreenGlyphEditor
 from controller_config.views.screen_icon_editor import ScreenIconDraft
 from controller_config.views.settings_wall import wall_scroll
 from controller_config.views.ui import SegmentedControl
-from controller_config.views.ui.save_banner import SaveBanner
+from controller_config.views.ui.visibility import set_shown
 
 POWER_V2_HARDWARE_ID = "WMP-S3-MATRIX12-POWER-V2"
 POWER_V2_LIGHTING_DEVICE_MAX = 80
@@ -69,24 +68,20 @@ class LightingPage:
         language_manager: LanguageManager,
         *,
         window: QWidget,
-        save_banner: SaveBanner,
         settings_rail: Callable[[str], QWidget],
         wall_workspace: Callable[[str], QWidget],
         state_page: Callable[[object], QWidget],
         screen_icon_draft_for: Callable[[DeviceSnapshot], ScreenIconDraft],
         screen_glyph_drafts: dict,
-        prepare_device_write: Callable[..., None],
     ) -> None:
         self._view_model = view_model
         self._language_manager = language_manager
         self._window = window
-        self._save_banner = save_banner
         self._settings_rail = settings_rail
         self._wall_workspace = wall_workspace
         self._state_page = state_page
         self._screen_icon_draft_for = screen_icon_draft_for
         self._screen_glyph_drafts = screen_glyph_drafts
-        self._prepare_device_write = prepare_device_write
         self._preview_toggle: QCheckBox | None = None
         self._preview_status: QLabel | None = None
 
@@ -107,44 +102,27 @@ class LightingPage:
         layout.setSpacing(0)
 
         editor = self._editor(snapshot, editing_values)
-        cards = tuple(card for card in (editor._light_card, editor._haptic_card,
-                                        editor._screen_card, editor._icon_card) if card is not None)
-        editing_enabled = not self._view_model.write_transaction.blocks_editing
-        for card in cards:
-            card.setEnabled(editing_enabled)
         self._wire_screen_icons(editor)
-        preview_toggle, preview_status = self._preview_controls(editor, editing_enabled)
+        preview_toggle, preview_status = self._preview_controls(editor)
         editor.set_workspace(preview_toggle, preview_status)
 
         def refresh_summary(*_args) -> None:
-            # Saving is the window's save banner (灯光页 v0.4 第 5 张); this page
-            # only tells it where the flow stands. The flow itself is unchanged.
+            # Writing never locks the page; the top capsule shows the write.
             model = self._view_model.model
-            current = model.snapshot
-            transaction = self._view_model.write_transaction
-            enabled = not transaction.blocks_editing
-            for card in cards:
-                card.setEnabled(enabled)
             editor.set_device_connected(model.state in {AppState.READY, AppState.READ_ONLY})
-            pending = editor.values() != (
-                draft.config["lighting"], draft.config["haptic"], draft.config["display"]
-            )
-            self._save_banner.apply(SaveFlow(
-                model_state=model.state,
-                transaction_state=transaction.state,
-                has_changes=pending or draft.is_dirty,
-                base_changed=(current is not None
-                              and current.config_result.get("generation") != draft.base_generation),
-                writable=current is not None and current.compatibility.get("write") is True,
-            ))
+
+        def edited(*_args) -> None:
+            # The user changed something: autosave takes it 2 s after the last change.
+            if editor.values() != (draft.config["lighting"], draft.config["haptic"], draft.config["display"]):
+                self._view_model.autosave.note_edit(editor=True)
 
         for widget_type, signal_name in ((QCheckBox, "toggled"), (QComboBox, "currentIndexChanged"),
                                          (QSpinBox, "valueChanged"), (QSlider, "valueChanged")):
             for widget in editor.findChildren(widget_type):
-                getattr(widget, signal_name).connect(refresh_summary)
+                getattr(widget, signal_name).connect(edited)
         for segmented in editor.findChildren(SegmentedControl):
-            segmented.valueChanged.connect(refresh_summary)
-        editor.lighting_changed.connect(refresh_summary)
+            segmented.valueChanged.connect(edited)
+        editor.lighting_changed.connect(edited)
         page.refresh_summary = refresh_summary
         refresh_summary()
         layout.addWidget(wall_scroll(editor, self._settings_rail("appearance")), 1)
@@ -177,21 +155,21 @@ class LightingPage:
             haptic_levels=POWER_V2_HAPTIC_LEVELS if power_v2 else None,
         )
 
-    def _preview_controls(self, editor: PreferencesEditor, editing_enabled: bool) -> tuple[QCheckBox, QLabel]:
+    def _preview_controls(self, editor: PreferencesEditor) -> tuple[QCheckBox, QLabel]:
         preview = self._view_model.lighting_preview
         toggle = QCheckBox(objectName="lightingPreviewEnabled")
         set_translatable_accessible_name(toggle, "设备实时预览")
         toggle.setChecked(preview.requested)
         toggle.setToolTip("预览不等于保存；写入设备仍需明确确认。")
         toggle.setEnabled(
-            preview.supported and self._view_model.model.state is AppState.READY and editing_enabled
+            preview.supported and self._view_model.model.state is AppState.READY
         )
         status = QLabel(preview.message, objectName="lightingPreviewStatus")
         status.setWordWrap(True)
         status.setProperty("wallState", True)
         status.setProperty("tone", "quiet")
         status.setToolTip(preview.technical)
-        status.setVisible(preview.requested or preview.message not in _QUIET_PREVIEW_MESSAGES)
+        set_shown(status, preview.requested or preview.message not in _QUIET_PREVIEW_MESSAGES)
         toggle.toggled.connect(lambda checked: self._toggle_preview(editor, toggle, checked))
         editor.lighting_changed.connect(lambda lighting: self._preview_changed(toggle, lighting))
         self._preview_toggle, self._preview_status = toggle, status
@@ -230,24 +208,22 @@ class LightingPage:
 
     # -- saving --------------------------------------------------------------
 
-    def save(self, editor: PreferencesEditor) -> bool:
-        """Put the editor's values into the local draft."""
+    def save(self, editor: PreferencesEditor, *, quiet: bool = False) -> bool:
+        """Put the editor's values into the local draft. quiet: autosave asks;
+        a value it cannot take waits for the next change instead of a dialog."""
         lighting, haptic, display = editor.values()
         try:
             self._view_model.set_preferences(lighting=lighting, haptic=haptic, display=display)
         except ValueError as exc:
-            notice.alert(self._window, "无法保存设备偏好", str(exc))
+            if not quiet:
+                notice.alert(self._window, "无法保存设备偏好", str(exc))
             return False
         errors = self._view_model.validate_draft()
         if errors:
-            notice.alert(self._window, "偏好已保存，但草稿未通过校验", errors[0])
+            if not quiet:
+                notice.alert(self._window, "偏好已保存，但草稿未通过校验", errors[0])
             return False
         return True
-
-    def save_and_prepare(self, editor: PreferencesEditor) -> None:
-        """保存到设备 / 再试一次: the draft, then the device check before ②."""
-        if self.save(editor):
-            self._prepare_device_write(confirm_after_validation=True)
 
     # -- live preview --------------------------------------------------------
 
@@ -284,13 +260,13 @@ class LightingPage:
             toggle.setEnabled(
                 status.supported
                 and self._view_model.model.state is AppState.READY
-                and not self._view_model.write_transaction.blocks_editing
+                and not self._view_model.write_transaction.blocks_device_operations
             )
             toggle.blockSignals(blocked)
         if label is not None and isValid(label):
             set_translatable_text(label, status.message)
             label.setToolTip(translate_ui_text(status.technical))
-            label.setVisible(status.requested or status.message not in _QUIET_PREVIEW_MESSAGES)
+            set_shown(label, status.requested or status.message not in _QUIET_PREVIEW_MESSAGES)
 
     # -- screen icons --------------------------------------------------------
 

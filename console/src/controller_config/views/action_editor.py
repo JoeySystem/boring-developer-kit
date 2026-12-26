@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMenu,
     QPushButton,
     QSizePolicy,
     QSpinBox,
@@ -22,7 +21,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from controller_config.voice_presets import DEFAULT_VOICE_ACTION, DEFAULT_VOICE_USAGE
+from controller_config.views.ui.motion import Reveal
+from controller_config.views.ui.menu import Menu
+from controller_config.style import tokens
+from controller_config.voice_presets import DEFAULT_VOICE_ACTION, DEFAULT_VOICE_MODIFIERS, DEFAULT_VOICE_USAGE
 from controller_config.actions import (
     ActionDefinition,
     ActionField,
@@ -39,6 +41,7 @@ from controller_config.i18n import (
 )
 from controller_config.profile_templates import agent_profile_mappings
 from controller_config.views.voice_guide import VoiceDemo
+from controller_config.views.ui.dot_number_field import DotNumberField
 
 
 _MODIFIER_KEY_USAGES = {
@@ -237,6 +240,13 @@ class _ShortcutCaptureButton(QPushButton):
         self._platform = platform
         self._pressed_modifier_usages: set[int] = set()
         self._unsupported_key_pending = False
+        # Two or more modifiers came up with no key between them: the key went to
+        # whoever owns that combination system-wide (macOS 截屏 ⌘⇧4, WeChat ⌃⌘A),
+        # so Qt never saw it. Wait for every modifier to come up, then record again
+        # instead of saving half a shortcut (design ticket 第 15 条).
+        self._combination_lost = False
+        # A voice key may be modifiers alone; ShortcutRecorder says so.
+        self.allows_modifier_combination = lambda: False
         self.setObjectName("shortcutRecordButton")
         self.setProperty("buttonRole", "primary")
         self.clicked.connect(self._toggle_recording)
@@ -253,6 +263,7 @@ class _ShortcutCaptureButton(QPushButton):
         self._recording = True
         self._pressed_modifier_usages.clear()
         self._unsupported_key_pending = False
+        self._combination_lost = False
         self.setProperty("recording", True)
         self.style().unpolish(self)
         self.style().polish(self)
@@ -283,6 +294,8 @@ class _ShortcutCaptureButton(QPushButton):
         if self._unsupported_key_pending:
             self.capture_message.emit("请先松开当前按键，再重新输入快捷键。")
             return
+        if self._combination_lost:
+            return   # still letting go of the lost combination
         modifier_usage = _modifier_key_usage(
             event.key(),
             platform=self._platform,
@@ -347,6 +360,14 @@ class _ShortcutCaptureButton(QPushButton):
             pressed_usages=self._pressed_modifier_usages,
             released_usage=usage,
         )
+        if self._combination_lost:
+            if not modifiers:
+                self._combination_lost = False   # all up: the next try records afresh
+            return
+        if modifiers and not self.allows_modifier_combination():
+            self._combination_lost = True
+            self.capture_message.emit(self._lost_key_message(usage, modifiers))
+            return
         if self._unsupported_key_pending:
             if not modifiers:
                 self._unsupported_key_pending = False
@@ -359,6 +380,17 @@ class _ShortcutCaptureButton(QPushButton):
             action["modifiers"] = modifiers
         self._finish_recording()
         self.shortcut_recorded.emit(action)
+
+    def _lost_key_message(self, released: int, held: list[int]) -> str:
+        """Plain words for a combination whose last key never reached the app."""
+        keys = describe_action({"type": "key", "usage": released, "modifiers": sorted(held)},
+                               platform=self._platform)
+        kinds = {(usage - 224) % 4 for usage in [released, *held]}
+        if self._platform == "macos" and kinds == {1, 3}:   # ⌘⇧: 3, 4, 5 are the system's screenshots
+            return (f"没收到 {keys} 后面的那个键：⌘⇧3、⌘⇧4、⌘⇧5 是 macOS 的截屏快捷键，"
+                    "系统会先拿走，录不进来。要让这颗键截屏，请在“选别的动作 → 手动选一个键”里选数字键，再勾上 ⌘ 和 ⇧。")
+        return (f"没收到 {keys} 后面的那个键：它多半是系统或别的应用（比如截屏、微信）的全局快捷键，被先拿走了。"
+                "可以先退出那个应用再录，或在“选别的动作 → 手动选一个键”里直接选。")
 
     def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
         if self._recording:
@@ -375,6 +407,7 @@ class _ShortcutCaptureButton(QPushButton):
         self._recording = False
         self._pressed_modifier_usages.clear()
         self._unsupported_key_pending = False
+        self._combination_lost = False
         self.setProperty("recording", False)
         self.style().unpolish(self)
         self.style().polish(self)
@@ -412,6 +445,7 @@ class ShortcutRecorder(QFrame):
         self._preview.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addWidget(self._preview, 1)
         self._capture = _ShortcutCaptureButton(platform=capture_platform or platform)
+        self._capture.allows_modifier_combination = lambda: self.voice_key
         self._capture.shortcut_recorded.connect(self._recorded)
         row.addWidget(self._capture, 0, Qt.AlignRight)
         layout.addLayout(row)
@@ -422,6 +456,8 @@ class ShortcutRecorder(QFrame):
             "点击录制后，直接在电脑键盘上按下目标按键。",
         )
         self._message.hide()
+        # The box grows and shrinks with its line instead of jumping.
+        self._message_reveal = Reveal(self._message)
         self._capture.capture_message.connect(self._set_capture_message)
         layout.addWidget(self._message)
         self.set_action(action)
@@ -434,7 +470,7 @@ class ShortcutRecorder(QFrame):
 
     def _set_capture_message(self, message: str) -> None:
         set_translatable_text(self._message, message)
-        self._message.setVisible(
+        self._message_reveal.set_visible(
             self._capture.is_recording
             or message != "点击录制后，直接在电脑键盘上按下目标按键。"
         )
@@ -463,7 +499,7 @@ class ShortcutRecorder(QFrame):
     def _recorded(self, action: dict[str, Any]) -> None:
         self.set_action(action)
         set_translatable_text(self._message, self._recorded_message(action))
-        self._message.show()
+        self._message_reveal.set_visible(True)
         self.shortcut_recorded.emit(action)
 
     def _recorded_message(self, action: dict[str, Any]) -> str:
@@ -578,7 +614,7 @@ class ActionEditor(QWidget):
                 objectName="nativeVoiceShortcutNotice",
             )
             self._native_voice_note.setWordWrap(True)
-            self._native_voice_note.setStyleSheet("font-size: 12px;")
+            self._native_voice_note.setStyleSheet(f"font-size: {tokens.FONT_CAPTION}px;")
             self._native_voice_note.setToolTip("先在目标 AI 软件中确认并启用语音快捷键，再在这里录制。没有快捷键的语音入口暂不能绑定；保存后请到目标应用中试用。")
             layout.addWidget(self._native_voice_note)
 
@@ -601,8 +637,8 @@ class ActionEditor(QWidget):
             if shortcut_purposes and preset_platform is not None:
                 self._common_shortcuts = QPushButton("常用操作…", objectName="commonShortcutMenu")
                 self._common_shortcuts.setProperty("buttonRole", "secondary")
-                self._common_shortcuts.setStyleSheet("QPushButton { padding-left: 8px; padding-right: 8px; font-size: 12px; }")
-                menu = QMenu(self._common_shortcuts)
+                self._common_shortcuts.setStyleSheet(f"QPushButton {{ padding-left: 8px; padding-right: 8px; font-size: {tokens.FONT_CAPTION}px; }}")
+                menu = Menu(self._common_shortcuts)
                 mappings = {mapping["control_id"]: mapping for mapping in
                             agent_profile_mappings("basic", platform=preset_platform)}
                 for key, control in (("copy", "key.11"), ("paste", "key.12"),
@@ -624,7 +660,7 @@ class ActionEditor(QWidget):
             self._manual_toggle.setToolTip("手动设置或选择其他动作")
             self._manual_toggle.setProperty("buttonRole", "secondary")
             if self._common_shortcuts is not None:
-                self._manual_toggle.setStyleSheet("QPushButton { padding-left: 8px; padding-right: 8px; font-size: 12px; }")
+                self._manual_toggle.setStyleSheet(f"QPushButton {{ padding-left: 8px; padding-right: 8px; font-size: {tokens.FONT_CAPTION}px; }}")
             self._manual_toggle.setCheckable(True)
             tools.addWidget(self._manual_toggle, 1)
         if tools.count():
@@ -694,7 +730,8 @@ class ActionEditor(QWidget):
             details_layout.addWidget(key_note)
             details_layout.addWidget(QLabel("语音快捷键（与你的语音软件一致）"))
             self._voice_recorder = ShortcutRecorder(
-                {"type": "key", "usage": DEFAULT_VOICE_USAGE}, platform=platform, capture_platform=capture_platform,
+                {"type": "key", "usage": DEFAULT_VOICE_USAGE, "modifiers": list(DEFAULT_VOICE_MODIFIERS)},
+                platform=platform, capture_platform=capture_platform,
             )
             self._voice_recorder.voice_key = True
             details_layout.addWidget(self._voice_recorder)
@@ -921,7 +958,7 @@ class ActionEditor(QWidget):
             if field.minimum is not None and field.maximum is not None:
                 editor.setPlaceholderText(f"逗号分隔，可选范围 {field.minimum}–{field.maximum}")
             return editor
-        editor = QSpinBox()
+        editor = DotNumberField()
         minimum = field.minimum if field.minimum is not None else -2_147_483_648
         maximum = field.maximum if field.maximum is not None else 2_147_483_647
         editor.setRange(minimum, maximum)

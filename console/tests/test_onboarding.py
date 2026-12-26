@@ -110,15 +110,15 @@ def test_guide_entry_lives_in_settings_and_reopens_animated_device_guide(
     qtbot, qapp, contract, tmp_path
 ) -> None:
     # The connected Mode page has no book icon any more (Mode页 定稿 v1); the guide is the
-    # 开机与操作说明 tile under Settings › 设备与连接. The disconnected page keeps its icon
-    # (test_disconnected_home_keeps_book_guide_entry).
+    # 开机与操作说明 tile under Settings › 设备与连接. The disconnected page keeps its entry
+    # (test_disconnected_home_keeps_book_guide_entry); the connection page holds it hidden.
     settings = _settings(tmp_path)
     settings.setValue(ONBOARDING_COMPLETED_KEY, True)
     window = _window(qtbot, qapp, contract, settings)
     qtbot.wait(30)
     assert window._onboarding_dialog is None
     qtbot.waitUntil(lambda: window._view_model.draft is not None)
-    assert window.findChild(QPushButton, "openOnboardingGuide") is None
+    assert not any(button.isVisible() for button in window.findChildren(QPushButton, "openOnboardingGuide"))
     assert window.findChild(QPushButton, "openCompanionGuide") is None
     assert window.findChild(QPushButton, "openDetailedGuide") is None
 
@@ -126,7 +126,7 @@ def test_guide_entry_lives_in_settings_and_reopens_animated_device_guide(
     window._select_settings_section("device")
     for language, expected in (
         ("zh_CN", "开机与操作说明"),
-        ("en_US", "Power-on & controls guide"),
+        ("en_US", "Power-on & controls"),
         ("ja_JP", "電源と操作のガイド"),
     ):
         window._language_manager.set_language(language)
@@ -154,11 +154,16 @@ def test_disconnected_home_keeps_book_guide_entry(
     settings = _settings(tmp_path)
     settings.setValue(ONBOARDING_COMPLETED_KEY, True)
     window = _window(qtbot, qapp, contract, settings)
+    # The demo device connects first; then it goes away (unplugged): the stopped page at once.
+    # (Straight from the opening search it would play one round first, M-01.)
+    qtbot.waitUntil(lambda: window._view_model.model.state is AppState.READY, timeout=5000)
     window._view_model._set(ScreenModel(AppState.NO_DEVICE, "尚未发现 BORING 设备"))
+    qtbot.waitUntil(lambda: window._connection_progress is not None and window._connection_progress.resting, timeout=3000)
 
+    # The stopped connection page (没连设备页 方案 A) carries the book as a button with words.
     reopen = window.findChild(QPushButton, "openOnboardingGuide")
-    assert reopen is not None
-    assert reopen.text() == ""
+    assert reopen is not None and reopen.isVisible()
+    assert reopen.text() == "开机与操作说明"
     assert not reopen.icon().isNull()
     qtbot.mouseClick(reopen, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: window._onboarding_dialog is not None, timeout=1000)

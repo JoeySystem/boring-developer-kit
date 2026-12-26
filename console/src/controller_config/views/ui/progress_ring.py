@@ -36,6 +36,7 @@ from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QWidget
 
 from controller_config.accessibility import system_reduces_motion
+from controller_config.i18n import translate_ui_text as tr
 from controller_config.style import tokens
 from controller_config.views.ui.status_icon import StatusIcon
 
@@ -255,12 +256,12 @@ class ProgressRing(QWidget):
         if self._quota:
             return "" if self._value is None else f"剩余 {self.number_text()}%"
         if self._state == "done":
-            return "已完成"
+            return tr("已完成")
         if self._state == "failed":
-            return "未完成"
+            return tr("未完成")
         if self._value is None:
-            return "正在进行"
-        word = "已暂停" if self._state == "paused" else "进度"
+            return tr("正在进行")
+        word = tr("已暂停" if self._state == "paused" else "进度")
         return f"{word} {int(round(self._value))}%"
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt virtual method

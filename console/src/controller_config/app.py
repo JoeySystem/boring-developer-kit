@@ -33,6 +33,8 @@ from PySide6.QtWidgets import QApplication, QStyle  # noqa: E402
 
 from controller_config.protocol.contract import Contract, ContractError
 from controller_config.views.ui import notice
+from controller_config.style.qt_style import apply_console_look
+from controller_config.views.ui.focus_intent import install_focus_intent
 from controller_config.config_cache import DeviceConfigCache
 from controller_config.protocol.device_auth import load_default_authenticator
 from controller_config.build_identity import load_build_identity
@@ -93,6 +95,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     build_identity = load_build_identity()
     app = QApplication(sys.argv[:1])
+    # Before any window or stylesheet: one look on macOS, Windows and offscreen.
+    apply_console_look(app)
+    # No orange ring on focus nobody asked for: at launch, or when a dialog opens.
+    install_focus_intent(app)
     style = getattr(app, "style", None)
     if callable(style):  # community build: a system icon instead of the brand icon
         app.setWindowIcon(style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
@@ -186,7 +192,12 @@ def main(argv: list[str] | None = None) -> int:
         if sys.platform == "darwin"
         else None
     )
-    codex_usage = CodexUsageMonitor() if sys.platform == "darwin" else None
+    if launch_agent is not None and not args.demo:
+        try:
+            launch_agent.heal()  # login item left by packaged 0.2.x
+        except OSError:
+            pass  # the switch still works by hand
+    codex_usage =CodexUsageMonitor() if sys.platform == "darwin" else None
     claude_usage = ClaudeUsageMonitor() if sys.platform == "darwin" else None
     background = PromptBackgroundController(
         app,
@@ -196,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         claude_usage_monitor=claude_usage,
         language_manager=language_manager,
         build_origin=build_identity.runtime_origin,
+        dev_build=build_identity.is_dev_build,
     )
     window = MainWindow(
         view_model,

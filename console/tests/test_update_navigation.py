@@ -6,6 +6,7 @@ from controller_config.desktop_update import UpdateStatus
 from controller_config.firmware_release import RemoteFirmwareCheck, RemoteFirmwareState
 from controller_config.update_reminders import UpdateReminders
 from test_desktop_update_ui import update_session
+from controller_config.views.desktop_update import _download_percent
 from test_session_recovery import session
 from test_firmware_reminder_ui import offer, trust_test_signing_key
 
@@ -16,17 +17,16 @@ def test_navigation_opens_updates_and_install_requires_explicit_click(update_ses
     button = window._nav_buttons['settings']
     updater.publish('available', version='0.2.0')
     assert button.accessibleName() == 'Settings'
-    assert ui.row.isHidden()
     button.click()
     assert vm.page == 'settings'
     assert updater.calls == []
-    assert not ui.row.isHidden()
-    ui.action.click()
+    assert ui._line_visible
+    ui.card_action()
     assert updater.calls == ['download']
     QApplication.processEvents()
     assert button.property('desktopUpdateProgress') == 25
     assert button.accessibleName() == 'Settings'
-    assert not ui.progress.isHidden()
+    assert _download_percent(ui.status) == 25
     button.click()
     assert updater.calls == ['download']
     updater.publish('downloading', version='0.2.0', received=75, total=100)
@@ -36,8 +36,8 @@ def test_navigation_opens_updates_and_install_requires_explicit_click(update_ses
     assert updater.calls == ['download']
     button.click()
     assert updater.calls == ['download']
-    assert ui.action.text() == '重启并更新'
-    ui.action.click()
+    assert ui.action_text == '重启并更新'
+    ui.card_action()
     assert updater.calls == ['download', 'install']
     ui.show_status(updater.status)
     assert updater.calls == ['download', 'install']
@@ -48,7 +48,7 @@ def test_firmware_dot_and_simultaneous_desktop_offer(update_session, tmp_path):
     fw, snap = offer((window, vm, gateway, snapshot, store))
     button = window._nav_buttons['settings']
     assert button.property('firmwareUpdateAvailable') is True
-    assert fw.row.isHidden()
+    assert not hasattr(fw, 'row')  # no firmware strip at the bottom any more
     assert button.accessibleName() == 'Settings'
     button.click()
     assert vm.page == 'settings'
@@ -84,14 +84,14 @@ def test_navigation_cancel_does_not_restart_and_ready_needs_explicit_intent(upda
     button = window._nav_buttons['settings']
     updater.publish('available', version='0.2.0')
     button.click()
-    ui.action.click()
+    ui.card_action()
     updater.cancel()
     updater.publish('ready', version='0.2.0')
     qtbot.wait(30)
     assert 'install' not in updater.calls
     button.click()
     assert 'install' not in updater.calls
-    ui.action.click()
+    ui.card_action()
     assert updater.calls[-1] == 'install'
 
 
@@ -100,17 +100,16 @@ def test_navigation_ready_respects_existing_restart_guard(update_session, qtbot,
     monkeypatch.setattr(ui, 'blocked_reason', lambda: '设备写入尚未结束')
     updater.publish('available', version='0.2.0')
     window._nav_buttons['settings'].click()
-    ui.action.click()
+    ui.card_action()
     updater.publish('ready', version='0.2.0')
     QApplication.processEvents()
     assert 'install' not in updater.calls
-    ui.action.click()
+    ui.card_action()
     assert 'install' in updater.calls
     assert not ui.restart_prepared
     assert window.isEnabled()
     assert ui.status.state == 'ready'
-    assert ui.message.text() == '设备写入尚未结束'
-    assert not ui.row.isHidden()
+    assert ui.dialogs[-1][:2] == ('暂时不能重启更新', '设备写入尚未结束')
     qtbot.wait(30)
     assert updater.calls.count('install') == 1
 
@@ -169,10 +168,10 @@ def test_navigation_restart_preparation_survives_device_refresh(update_session, 
     monkeypatch.setattr(vm, 'stop_lighting_preview', lambda **_: vm.changed.emit(vm.model))
     updater.publish('available', version='0.2.0')
     window._nav_buttons['settings'].click()
-    ui.action.click()
+    ui.card_action()
     updater.publish('ready', version='0.2.0')
     assert 'install' not in updater.calls
-    ui.action.click()
+    ui.card_action()
     qtbot.waitUntil(lambda: updater.status.state == 'installing')
     assert ui.restart_prepared
     assert not window.isEnabled()

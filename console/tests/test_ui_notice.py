@@ -86,3 +86,24 @@ def test_choose_returns_the_picked_key(qtbot, monkeypatch):
     monkeypatch.setattr(notice, "_run", press)
     assert notice.choose(None, "离开", "还没存", [("cancel", "取消"), ("drop", "放弃"), ("keep", "保留草稿")],
                          default="keep", escape="cancel") == "keep"
+
+
+def test_details_translate_labels_and_shorten_a_long_digest(qtbot, qapp, monkeypatch):
+    """设备技术详情 (英日文第 6 处): two columns, labels in the interface language, digest cut in the middle."""
+    from PySide6.QtWidgets import QLabel
+
+    shown = []
+    monkeypatch.setattr(notice, "_run", lambda dialog: shown.append(dialog) or 0)
+    previous = qapp.property("boringUiLanguage")
+    qapp.setProperty("boringUiLanguage", "en_US")
+    try:
+        digest = "de9f6a17b47b9210a0243f87d47f60c7bd6ae907e388454e59a5aad8"
+        notice.details(None, "设备技术详情", [("序列号", "CP01-AABB"), ("配置摘要", digest)])
+    finally:
+        qapp.setProperty("boringUiLanguage", previous)
+    dialog = shown[0]
+    labels = [label.text() for label in dialog.findChildren(QLabel, "boringDetailLabel")]
+    assert labels == ["Serial", "Settings digest"]
+    values = dialog.findChildren(QLabel, "boringDetailValue")
+    assert values[0].text() == "CP01-AABB"
+    assert "…" in values[1].text() and values[1].toolTip() == digest

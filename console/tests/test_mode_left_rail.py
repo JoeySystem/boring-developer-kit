@@ -89,16 +89,13 @@ def test_opening_the_quota_does_not_change_pending_input(session, qtbot):
     assert vm.draft.config == before and not device_writes(gateway)
 
 
-def test_device_labels_track_draft_and_choosing_waits_for_transaction(session, qtbot):
+def test_device_labels_track_draft_and_choosing_does_not_wait_for_a_write(session, qtbot):
     window, vm, gateway, *_ = session
     vm.navigate("overview")
     vm.set_mapping(0, "key.9", "更新后的功能", {"type": "key", "usage": 14})
     assert _stage(window).device.labels()["key.9"] == "更新后的功能"
+    # A write in flight does not lock choosing a key (autosave, design decision B).
     vm._write_transaction = replace(vm.write_transaction, state=ConfigTransactionState.VALIDATING)
-    vm.changed.emit(vm.model)
-    _stage(window).device.choose("key.9")
-    assert window._selected_control_id is None and _stage(window).card() is None
-    vm._write_transaction = replace(vm.write_transaction, state=ConfigTransactionState.IDLE)
     vm.changed.emit(vm.model)
     _stage(window).device.choose("key.9")
     assert window._current_mapping_card().property("controlId") == "key.9"

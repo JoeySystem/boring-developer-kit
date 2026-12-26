@@ -61,6 +61,11 @@ class TextCatalog:
             for index in rule.get("translate", []):
                 key = f"v{index}"
                 values[key] = self._fragment(values[key], language, _depth + 1)
+            # "list": a run of numbers joined with the Chinese "、" (1、2、4), rejoined with
+            # the language's own separator (en "1, 2, 4"); used for key numbers.
+            for index, separators in rule.get("list", {}).items():
+                key = f"v{index}"
+                values[key] = separators.get(language, "、").join(values[key].split("、"))
             for index, separator in rule.get("split", {}).items():
                 key = f"v{index}"
                 values[key] = separator.join(

@@ -2361,7 +2361,7 @@
    "firmware": [
     "FAILED",
     "重新连接的是另一台设备，已停止固件维护",
-    "",
+    "本次更新的设备序列号 CP01-AABBCCDDEEFF，重新连接的设备 OTHER",
     0,
     0,
     "ota_1",
@@ -2402,7 +2402,7 @@
    "firmware": [
     "FAILED",
     "重新连接的是另一台设备，已停止固件维护",
-    "",
+    "本次更新的设备序列号 CP01-AABBCCDDEEFF，重新连接的设备 OTHER",
     0,
     0,
     "ota_1",
@@ -2843,7 +2843,7 @@
    "firmware": [
     "FAILED",
     "设备未在期限内完成固件镜像校验",
-    "",
+    "15 s 内设备没有完成校验；最后一次读回：FW_STATUS state=FINALIZING running_version=0.3.0-alpha.1 running_partition=ota_0 rollback_pending=False reboot_pending=False",
     0,
     0,
     "ota_1",
@@ -2884,7 +2884,7 @@
    "firmware": [
     "FAILED",
     "设备未在期限内完成固件镜像校验",
-    "",
+    "15 s 内设备没有完成校验；最后一次读回：FW_STATUS state=FINALIZING running_version=0.3.0-alpha.1 running_partition=ota_0 rollback_pending=False reboot_pending=False",
     0,
     0,
     "ota_1",
@@ -3208,7 +3208,7 @@
    "firmware": [
     "FAILED",
     "已停止本地等待；设备端更新未取消，结果尚未确认。重新连接并选择安装后将先读取设备状态。",
-    "",
+    "在设备重新连接之前停止了等待；连接中断原因：link lost",
     0,
     0,
     "ota_1",
@@ -3251,7 +3251,7 @@
    "firmware": [
     "FAILED",
     "已停止本地等待；设备端更新未取消，结果尚未确认。重新连接并选择安装后将先读取设备状态。",
-    "",
+    "在设备重新连接之前停止了等待；连接中断原因：link lost",
     0,
     0,
     "ota_1",
@@ -4597,7 +4597,7 @@
    "firmware": [
     "FAILED",
     "未在期限内确认新固件的运行分区和回滚状态；更新结果尚未确认",
-    "",
+    "15 s 内设备没有确认新固件；最后一次读回：FW_STATUS state=RECEIVING running_version=0.3.0-alpha.1 running_partition=ota_0 rollback_pending=False reboot_pending=False",
     1024,
     0,
     "ota_1",
@@ -4638,7 +4638,7 @@
    "firmware": [
     "FAILED",
     "未在期限内确认新固件的运行分区和回滚状态；更新结果尚未确认",
-    "",
+    "15 s 内设备没有确认新固件；最后一次读回：FW_STATUS state=RECEIVING running_version=0.3.0-alpha.1 running_partition=ota_0 rollback_pending=False reboot_pending=False",
     1024,
     0,
     "ota_1",
@@ -5522,6 +5522,10 @@
     [
      "poll",
      500
+    ],
+    [
+     "command",
+     "GET_CONFIG"
     ]
    ],
    "page": "overview",
@@ -6195,6 +6199,10 @@
     [
      "poll",
      500
+    ],
+    [
+     "command",
+     "GET_CONFIG"
     ]
    ],
    "page": "overview",

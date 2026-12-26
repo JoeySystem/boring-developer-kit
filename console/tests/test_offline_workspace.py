@@ -32,12 +32,12 @@ def test_first_failure_keeps_preview_navigation_and_collapsed_details(qtbot, con
         if port:
             vm.connect_candidate(port)
         gateway.failure.emit(BootstrapKind.READ_FAILED, '无法建立蓝牙配置连接', 'Remote device cannot be found')
-        qtbot.wait(30)
+        # Straight from the opening search the stopped page comes after one round (M-01).
+        qtbot.waitUntil(lambda: window._connection_progress is not None and window._connection_progress.resting, timeout=3000)
         assert vm.model.snapshot is None and vm.draft is None
-        assert window.findChild(QWidget, 'devicePreviewPage') is not None
-        assert len(window.findChildren(QPushButton, 'controlKey')) == 12
-        assert all('未映射' not in label.toolTip()
-                   for label in window.findChildren(QLabel, 'keycapInscription'))
+        # The connection page stops where it was (没连设备页 方案 A), no old device card.
+        assert window._connection_progress.isVisible() and window._connection_progress.resting
+        assert window.findChild(QWidget, 'devicePreviewPage') is None
         assert window.findChild(QLabel, 'deviceBatterySummary') is None
         assert window._connection_message.text() == message
         visible = {
@@ -45,7 +45,7 @@ def test_first_failure_keeps_preview_navigation_and_collapsed_details(qtbot, con
             for label in window.findChildren(QLabel)
             if label.isVisible()
         }
-        # A read failure titles the card 配置未能读取 and repeats the message under it.
+        # A read failure says 配置未能读取 under the device and the message below it.
         assert '配置未能读取' in visible
         assert message in visible
         retry = window.findChild(QPushButton, 'connectDeviceButton')
@@ -87,20 +87,23 @@ def test_mapping_survives_relink_no_device_and_failure_without_device_commands(s
     assert window.findChild(QLineEdit, 'mappingShortNameEditor').text() == '离线编辑'
     assert window._selected_control_id == 'key.8'
     bar = _stage(window).bar
-    assert not bar.save.isVisible() and not bar.state().can_save
-    assert bar.state().right == 'offline' and bar.state().text == '没连上设备，连上以后再保存'
+    assert not bar.state().can_save
+    assert bar.state().right == 'offline' and bar.state().text == '没连上设备，连上以后自动写入'
     commands = list(gateway.commands)
     _stage(window).device.choose('key.9')   # moving on keeps the typing in the local draft
     assert vm.draft.mapping(snapshot.active_profile_id, 'key.8')['short_name'] == '离线编辑'
     bar = _stage(window).bar
-    assert bar.status_text.text() == '没连上设备，连上以后再保存' and not bar.save.isVisible()
+    assert bar.status_text.text() == '没连上设备，连上以后自动写入'
     assert gateway.commands == commands
     with pytest.raises(ValueError, match='不可写入'):
         vm.prepare_device_write()
+    assert vm.autosave.status.reason == 'offline'
     gateway.snapshot_ready.emit(snapshot)
-    save = _stage(window).bar.save
-    assert save.isVisible() and save.isEnabled()
-    assert gateway.commands == commands  # Reconnection never applies the draft.
+    vm.autosave.flush()   # (2 s after the last edit)
+    # The same device, the same base: the offline edit goes out by itself.
+    sent = [command for command in gateway.commands[len(commands):] if command.name == 'VALIDATE_CONFIG']
+    assert len(sent) == 1
+    assert sent[0].payload['config'] == vm.draft.config
 
 
 def test_unsaved_mapping_is_not_restored_into_another_device(session, qtbot):
@@ -114,7 +117,7 @@ def test_unsaved_mapping_is_not_restored_into_another_device(session, qtbot):
     gateway.snapshot_ready.emit(replace(snapshot, identity={**snapshot.identity, 'serial': serial_b}))
     qtbot.waitUntil(lambda: vm.draft.serial == serial_b, timeout=1000)
     # The found clip's ending (about 1.6 s) plays before the Mode page comes back.
-    qtbot.waitUntil(lambda: window._connection_transition_model is None, timeout=3500)
+    qtbot.waitUntil(lambda: window._connection_transition_model is None, timeout=4000)  # the connect ending, 0.26 s longer since the lit keys fade (0.3.2)
     qtbot.waitUntil(
         lambda: (
             (editor := window.findChild(QLineEdit, 'mappingShortNameEditor'))
@@ -137,14 +140,14 @@ def test_unsaved_preferences_survive_disconnect_retry_and_reconnect(session):
                    lambda: gateway.failure.emit(BootstrapKind.READ_FAILED, '连接失败', 'remote missing')):
         action()
         assert window.findChild(PreferencesEditor).values() == values
-        assert window.findChild(QPushButton, 'savePreferencesToDevice') is None  # ⑥ 存为本地草稿 only
+        assert window.findChild(QPushButton, 'savePreferencesToDevice') is None
         assert not window.findChild(QWidget, 'lightingPreviewEnabled').isEnabled()
     gateway.snapshot_ready.emit(snapshot)
+    vm.autosave.flush()   # (2 s after the last edit)
     assert window.findChild(PreferencesEditor).values() == values
-    assert window.findChild(QPushButton, 'savePreferencesToDevice').isEnabled()
-    assert not vm.draft.is_dirty
-    # Leave through a local save, so teardown does not ask about pending inputs.
-    window._save_banner.save_draft_requested.emit()
+    # Reconnected: the editor's values go into the draft and out to the device.
+    assert (vm.draft.config['lighting'], vm.draft.config['haptic'], vm.draft.config['display']) == values
+    assert vm.write_transaction.state is ConfigTransactionState.VALIDATING
 
 
 def test_relink_cannot_confirm_a_previously_validated_write(session):
@@ -183,7 +186,7 @@ def test_recovery_note_only_for_authentication_or_maintenance_problems(
         vm.connect_candidate("/dev/tty.test")
         gateway.failure.emit(kind, "连接失败", technical)
         qtbot.wait(30)
-        assert window.findChild(QWidget, "devicePreviewPage") is not None
+        assert window._connection_progress.resting
         notes = [label for label in window.findChildren(QLabel, "firmwareRecoveryGuidance")
                  if label.isVisible()]
         assert bool(notes) is shows_recovery, (kind, technical)

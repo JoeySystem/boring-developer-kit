@@ -7,7 +7,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from controller_config.drafts import NO_ROOM_FOR_PROFILE
 from controller_config.official_controls import MATRIX12_HARDWARE_IDS
+from controller_config.protocol.framing import canonical_json_bytes
 from controller_config.profile_templates import agent_profile_mappings
 
 AI_SELECTION_KEY = "ui/common_ai_selection"
@@ -103,13 +105,13 @@ def prepare_ai_profiles(draft, selected, current, voice, saved, *, platform):
     if voice not in {"none", "external", "native"}:
         raise ValueError("请选择语音输入方式。")
     if draft.features.get("global_voice") is True and voice != "none":
-        raise ValueError("此设备的语音键由 Normal／Codex 共用，请先在设备模型的 8 号键设置语音。")
+        raise ValueError("此设备的语音键由 BORING／Codex 共用，请先在设备模型的 8 号键设置语音。")
     if voice == "external" and "key_gesture" not in draft.actions:
         raise ValueError("当前固件不支持语音键的单击和双击，请先更新固件或暂不设置语音。")
     candidate = copy.deepcopy(draft)
     new_count = sum(linked_profile(draft, saved.get(key)) is None for key in set(selected))
-    if len(draft.profiles) + new_count > draft.max_profiles:
-        raise ValueError("设备配置空间不足，请减少本次添加的 AI，或先整理已有配置。")
+    if len(draft.profiles) + new_count > draft.profile_limit:
+        raise ValueError(NO_ROOM_FOR_PROFILE)
     entries = copy.deepcopy(saved)
     for key in dict.fromkeys(selected):
         app = AI_BY_KEY[key]
@@ -152,4 +154,6 @@ def prepare_ai_profiles(draft, selected, current, voice, saved, *, platform):
             if previous_voice != voice or previous_action != candidate.mapping(profile["id"], "key.8")["action"]:
                 entries[key]["tried"] = False
     candidate.set_active_profile(entries[current]["profile_id"])
+    if new_count and len(canonical_json_bytes(candidate.config)) > candidate.limits["config_bytes"]:
+        raise ValueError(NO_ROOM_FOR_PROFILE)    # the new screens would not fit the device's bytes
     return candidate.config, entries

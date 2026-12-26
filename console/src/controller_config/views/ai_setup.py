@@ -23,8 +23,9 @@ from controller_config.onboarding.player import asset_root
 from controller_config.style import tokens
 from controller_config.transactions import ConfigTransactionState, configs_match_readback
 from controller_config.views.device_silhouette import DeviceModelCanvas
-from controller_config.views.connection_progress import AI_SETUP_CLIP, dialog_clip
-from controller_config.views.ui.dialog import LARGE, TALL_MAX_HEIGHT, Dialog
+from controller_config.views.ui.dialog import LARGE, TALL_MAX_HEIGHT, Dialog, trailing_buttons
+from controller_config.views.ui.notice_block import NoticeBlock
+from controller_config.views.ui.button import Button
 from controller_config.views.voice_guide import VoiceSetupDialog
 from controller_config.views.voice_practice import VoicePractice
 from controller_config.views.voice_recovery import VoiceRecoveryPanel
@@ -107,7 +108,7 @@ class AISetupDialog(Dialog):
         layout.addWidget(self._label("你平时用哪些 AI 工作？可以多选，以后也能调整。"))
         grid = QGridLayout()
         for index, app in enumerate(AI_APPLICATIONS):
-            checkbox = QCheckBox(app.name, objectName="aiChoice")
+            checkbox = QCheckBox(tr(app.name), objectName="aiChoice")
             checkbox.setProperty("aiKey", app.key)
             checkbox.setChecked(app.key in chosen)
             checkbox.toggled.connect(self._selection_changed)
@@ -146,16 +147,16 @@ class AISetupDialog(Dialog):
         page, self._trial_layout = self._page()
         self._trial_note = self._label("")
         self._trial_layout.addWidget(self._trial_note)
-        self._bind = QPushButton("设置语音软件并练习", objectName="aiBindVoice")
+        self._bind = Button("设置语音软件并练习", "secondary", object_name="aiBindVoice")
         self._bind.clicked.connect(self._open_binding)
-        self._trial_layout.addWidget(self._bind)
+        self._trial_layout.addLayout(trailing_buttons(self._bind))
         self._trial_layout.addStretch()
         page, layout = self._page()
         self._target_note = self._label("")
         layout.addWidget(self._target_note)
-        self._open_app = QPushButton("打开 AI", objectName="aiOpenApp")
+        self._open_app = Button("打开 AI", "secondary", object_name="aiOpenApp")
         self._open_app.clicked.connect(self._open_target)
-        layout.addWidget(self._open_app)
+        layout.addLayout(trailing_buttons(self._open_app))
         layout.addWidget(self._label("使用桌面应用时，直接切换到已打开的 AI 输入框。"))
         self._target_check = QCheckBox("我已在这个 AI 中输入并发送一次", objectName="aiTargetConfirmed")
         self._target_check.toggled.connect(self._refresh)
@@ -173,7 +174,9 @@ class AISetupDialog(Dialog):
         layout.addWidget(self._label("下次从首页的“常用 AI”切换，无需重新设置。"))
         self._error = self._label("")
         self._error.setObjectName("aiSetupError")
-        root.addWidget(self._error)
+        self._error.hide()
+        # An error is an orange-triangle block, not loose text by the buttons (design decision A4).
+        root.addWidget(NoticeBlock(self._error, "warning"))
         # "稍后继续" remembers the deferral, so it does more than close.
         later = self.close_button
         later.setObjectName("aiSetupLater")
@@ -226,7 +229,7 @@ class AISetupDialog(Dialog):
         self._current.blockSignals(True)
         self._current.clear()
         for key in self.selected():
-            self._current.addItem(AI_BY_KEY[key].name, key)
+            self._current.addItem(tr(AI_BY_KEY[key].name), key)
         index = self._current.findData(previous)
         if index >= 0:
             self._current.setCurrentIndex(index)
@@ -277,7 +280,7 @@ class AISetupDialog(Dialog):
             voice = self._voice.currentData()
             instruction = "单击说话，再单击结束；文字出现后双击同一颗键发送。" if voice == "external" else (
                 "在 AI 中开启语音，确认文字后用设备发送键发送。" if voice == "native" else "输入一句测试文字，再按设备发送键。")
-            self._target_note.setText(f'{tr("到常用 AI 中完成一次")} · {app.name}\n\n{tr(instruction)}')
+            self._target_note.setText(f'{tr("到常用 AI 中完成一次")} · {tr(app.name)}\n\n{tr(instruction)}')
             set_translatable_text(self._open_app, "打开桌面应用" if self._installed_app() else "打开官网")
             self._target_result_confirmed = False
             self._target_check.setChecked(False)
@@ -355,18 +358,24 @@ class AISetupDialog(Dialog):
             return
         self._serial = draft.serial
         app = AI_BY_KEY[self._current.currentData()]
-        self._summary.setText(f'{tr("一起保存")}：{"、".join(AI_BY_KEY[k].name for k in self.selected())}\n{tr("先试用")}：{app.name}')
+        self._summary.setText(f'{tr("一起保存")}：{tr("、").join(tr(AI_BY_KEY[k].name) for k in self.selected())}\n{tr("先试用")}：{tr(app.name)}')
         if self._model_canvas:
             self._review_model.removeWidget(self._model_canvas)
             self._model_canvas.deleteLater()
         profile = next(p for p in config["profiles"] if p["id"] == config["active_profile"])
         mappings = {m["control_id"]: m for m in profile["mappings"]}
-        # The pre-rendered small version (new model, key 8 marked) replaces the live 3D once
-        # the designer renders it; it cannot carry the per-key short names, so those then show
-        # only in the text below. Until the file exists the live model stays.
+        # Pre-rendered loop of the real-assembly model:
+        # key 8 lit orange, tapped once then twice. It cannot carry the short names; those
+        # show in the text below. Without the WebP plugin: the still from above with names
+        # drawn live, then the live 3D model.
+        from controller_config.views.connection_progress import AI_SETUP_CLIP, dialog_clip
         self._model_canvas = dialog_clip(AI_SETUP_CLIP, 280, self)
         if self._model_canvas is None:
-            self._model_canvas = DeviceModelCanvas(self.vm.model.snapshot, mappings, "key.8")
+            from controller_config.views.device_stills import DeviceTopStill
+            self._model_canvas = DeviceTopStill("key.8")
+            if not self._model_canvas.available():
+                self._model_canvas.deleteLater()
+                self._model_canvas = DeviceModelCanvas(self.vm.model.snapshot, mappings, "key.8")
             self._model_canvas.setFixedSize(280, 280)
             self._model_canvas.set_control_labels({m["control_id"]: m["short_name"] for m in profile["mappings"]})
         self._review_model.addWidget(self._model_canvas, 0, Qt.AlignHCenter)
@@ -379,7 +388,7 @@ class AISetupDialog(Dialog):
         if (draft.is_dirty and transaction.device_serial == draft.serial
                 and transaction.candidate_config == config == draft.config):
             self._retrying = True
-            self._applying = transaction.blocks_editing
+            self._applying = transaction.blocks_device_operations
 
     def _ready(self):
         snapshot = self.vm.model.snapshot
@@ -429,7 +438,7 @@ class AISetupDialog(Dialog):
         if index == 2 and self._candidate is None and not self._error_text and self._ready() and self.vm.draft:
             self._prepare_preview()
         transaction = self.vm.write_transaction
-        busy = transaction.blocks_editing or self.vm.firmware_update.blocks_editing or self.vm.calibration.blocks_editing
+        busy = transaction.blocks_device_operations or self.vm.firmware_update.blocks_editing or self.vm.calibration.blocks_editing
         if self._ready():
             connection = ("设备已连接" if self._normal() else
                           "可以先保存普通模式的 AI 方案；实体试用前请双击旋钮切到普通模式。")
@@ -560,7 +569,7 @@ class AISetupDialog(Dialog):
                 return
             self._applying = True
             self._error_text = ""
-            self.vm.prepare_device_write(confirm_after_validation=True)
+            self.vm.write_now()
         except ValueError as exc:
             self._applying = False
             self._error_text = str(exc)
@@ -635,7 +644,7 @@ class AISetupDialog(Dialog):
 
     def _go_back(self):
         if (self._retrying and self.vm.draft is not None
-                and self.vm.draft.config == self._candidate and not self.vm.write_transaction.blocks_editing):
+                and self.vm.draft.config == self._candidate and not self.vm.write_transaction.blocks_device_operations):
             # Only undo the unconfirmed draft created by this guide.
             self.vm.discard_draft()
         self._retrying = False

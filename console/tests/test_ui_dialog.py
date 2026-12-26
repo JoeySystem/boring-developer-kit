@@ -69,7 +69,7 @@ def test_danger_confirm_has_no_orange_and_enter_cancels(qtbot, monkeypatch):
     def fake_exec(dialog):
         seen["kinds"] = {b.objectName(): b.property("boringButton") for b in dialog.findChildren(QPushButton)}
         seen["default"] = [b.objectName() for b in dialog.findChildren(QPushButton) if b.isDefault()]
-        seen["close"] = dialog.close_button
+        seen["close"] = dialog.close_button.objectName() if dialog.close_button is not None else None
         return QDialog.DialogCode.Rejected
 
     monkeypatch.setattr(Dialog, "exec", fake_exec)
@@ -77,7 +77,7 @@ def test_danger_confirm_has_no_orange_and_enter_cancels(qtbot, monkeypatch):
     assert seen["kinds"]["confirmCancel"] == "cream"
     assert seen["default"] == ["confirmCancel"]
     assert seen["kinds"]["confirmAction"] == "secondary"
-    assert seen["close"] is None
+    assert seen["close"] == "dialogRoundClose"   # ✕ bottom-left of the buttons (0.3.2 第二轮 第 1 件)
     assert "primary" not in seen["kinds"].values()
 
 

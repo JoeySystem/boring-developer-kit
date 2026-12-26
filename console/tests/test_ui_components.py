@@ -52,9 +52,10 @@ def test_button_sizes_follow_the_dialog_final(qtbot):
     _host(qtbot, large, small, outline, short)
     assert large.height() == 40
     assert small.height() == 34
-    # The 1 px outline is drawn outside the 40 box (same in the dialogs today).
-    assert outline.height() == 40 + 2
-    assert short.sizeHint().width() >= 88  # large buttons are at least 88 wide
+    # Outlined or filled, one height: the 1 px outline is inside the 40 (CONTROL_HEIGHT_OUTLINED,
+    # 07 单第 16 件; 0.3.2 第二轮 第 1 件).
+    assert outline.height() == 40
+    assert short.sizeHint().width() == 88  # at least 88 in all, padding and outline included
     assert small.sizeHint().width() < 88  # small ones follow the text
     assert large.property("boringButton") == "primary"
     assert small.property("boringButtonSize") == "small"
@@ -243,7 +244,7 @@ def test_empty_state_text_and_optional_button(qtbot):
     assert plain.label.text() == "尚无运行记录"
     assert plain.label.wordWrap()
     assert isinstance(with_action.action, Button)
-    assert with_action.action.height() == 34 + 2  # small outline button
+    assert with_action.action.height() == 34  # small outline button, the outline inside the 34
     clicks = []
     with_action.action.clicked.connect(lambda: clicks.append(True))
     with_action.action.setFocus()

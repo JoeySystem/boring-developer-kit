@@ -204,7 +204,12 @@ def clear_grab(widget: QWidget, *, own_background: bool = False) -> QPixmap:
     picture.setDevicePixelRatio(ratio)
     picture.fill(Qt.GlobalColor.transparent)
     flags = QWidget.RenderFlag.DrawChildren
-    if own_background:   # a card's fill comes from its stylesheet; a page's would be the light palette
+    # A rounded card or bar paints its own stylesheet fill, corners included. The
+    # window-background flag would add a square palette fill under it, which showed
+    # as dark square corners round the Prompt status bar and the tiles while they
+    # fell into place (0.3.2: 提示词页还有黑影). Only a widget that
+    # fills its background on screen gets that fill in its picture too.
+    if own_background and widget.autoFillBackground():
         flags |= QWidget.RenderFlag.DrawWindowBackground
     widget.render(picture, QPoint(0, 0), QRegion(), flags)
     return picture

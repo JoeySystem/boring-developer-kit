@@ -111,7 +111,7 @@ def test_main_window_reuses_terminal_and_keeps_retry_and_editor_available(qtbot,
         qtbot.waitUntil(lambda: vm.model.state is AppState.READY)
         assert window._connection_terminal is terminal
         # A first connection lets the found clip's ending play (about 1.6 s) first.
-        qtbot.waitUntil(lambda: window._connection_transition_model is None, timeout=3500)
+        qtbot.waitUntil(lambda: window._connection_transition_model is None, timeout=4000)  # the connect ending, 0.26 s longer since the lit keys fade (0.3.2)
         # READY is a model event; Qt can show newly inserted children on the
         # next event-loop turn. Still require controls before the 1100 ms hold.
         qtbot.waitUntil(lambda: _device(window) is not None, timeout=500)
@@ -130,7 +130,7 @@ def test_success_animation_does_not_push_device_controls_out_of_view(qtbot, cont
         vm._on_snapshot(ready_model(contract).snapshot)
         # The found clip's ending plays first (about 1.6 s), then the fade.
         qtbot.waitUntil(lambda: window._connection_transition_model is None
-                        and window._connection_fade_target is None, timeout=3500)
+                        and window._connection_fade_target is None, timeout=4000)  # the connect ending, 0.26 s longer since the lit keys fade (0.3.2)
         assert window._connection_terminal.present
         qtbot.waitUntil(
             lambda: (device := _device(window)) is not None

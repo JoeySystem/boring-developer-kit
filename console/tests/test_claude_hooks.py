@@ -310,12 +310,20 @@ def test_source_and_native_commands_use_correct_entrypoints(monkeypatch, tmp_pat
     assert "wsl" not in handler["command"].lower()
 
 
-def test_windows_and_wsl_are_marked_unverified(installation, monkeypatch):
-    for target in ("windows-native", "wsl"):
+def test_platform_notes_keep_user_advice_without_internal_status(installation, monkeypatch):
+    # design decision 第 1 条: the copied diagnostics keep what helps the user
+    # (Git Bash, WSL scope) and drop development-status wording.
+    expected = {"windows-native": "旧版 Claude 需 Git Bash，不能改用 WSL 代跑。",
+                "wsl": "仅连接本 WSL 的本地接收端，不转发到 Windows 控制台。",
+                "linux": None, "macos": None}
+    for target, advice in expected.items():
         monkeypatch.setattr(claude_hooks, "_host_platform", lambda: target)
         status = installation.inspect()
         assert status.platform == target
-        assert "未验证" in status.note
+        for internal in ("未验证", "开发中", "联合验收", "待真实"):
+            assert internal not in status.note
+        if advice is not None:
+            assert advice in status.note.splitlines()
 
 
 def test_event_projection_drops_all_content_and_limits_error_types():

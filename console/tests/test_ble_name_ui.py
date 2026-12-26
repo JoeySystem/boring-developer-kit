@@ -281,6 +281,8 @@ def test_busy_name_operation_blocks_normal_close(monkeypatch):
                                     normal_agent=SimpleNamespace(busy=False)),
         _connection_transition_model=None,
         _cancel_connection_transition=lambda: None,
+        _close_without_waiting=False,
+        _autosave_must_finish=lambda: False,
     )
     event = QCloseEvent()
     MainWindow.closeEvent(window, event)
@@ -318,3 +320,48 @@ def test_restart_update_blocks_busy_name_before_workspace_operations():
         window=SimpleNamespace(findChild=lambda *_: None),
     )
     assert DesktopUpdateUi.blocked_reason(ui) == '蓝牙名称正在保存或读回，请稍后操作'
+
+
+# -- the 4 lines sit right under the field, each in a rounded block (design decision A6) --
+
+def test_name_messages_sit_under_the_field_in_notice_blocks(editor):
+    from controller_config.views.ui.notice_block import NoticeBlock
+    widget, vm = editor
+    layout = widget.layout()
+    order = [layout.itemAt(index).widget() for index in range(layout.count())]
+    field = order.index(widget.name_input)
+    blocks = [widget.validation_block, widget.message_block, widget.reason_block, widget.restart_block]
+    for block, label in zip(blocks, (widget.validation, widget.message, widget.reason, widget.restart)):
+        assert isinstance(block, NoticeBlock)
+        assert block.label is label
+    # Only the hidden byte counter may sit between the field and the blocks.
+    between = [item for item in order[field + 1:order.index(blocks[0])] if item is not None]
+    assert between == [widget.counter]
+    assert order[order.index(blocks[0]):order.index(blocks[0]) + 4] == blocks
+    # Under the field, above the buttons: the button bar comes after all of them.
+    assert order.index(widget.dialog_buttons) > order.index(blocks[-1])
+
+
+def test_name_message_blocks_show_with_their_text_and_warn_on_trouble(editor):
+    widget, vm = editor
+    edit(widget, '键' * 9)
+    assert widget.validation_block.isVisible()
+    assert widget.validation_block.tone() == 'warning'
+    edit(widget, 'Boring Mist')
+    assert not widget.validation_block.isVisible()
+
+    vm.ble_name.message = '正在读取蓝牙名称…'
+    vm.ble_name.changed.emit()
+    assert widget.message_block.isVisible()
+    assert widget.message_block.tone() == 'info'
+    vm.ble_name.message = '设备读回名称与待保存名称不一致，输入已保留'
+    vm.ble_name.changed.emit()
+    assert widget.message_block.tone() == 'warning'
+    vm.ble_name.message = ''
+    vm.ble_name.changed.emit()
+    assert not widget.message_block.isVisible()
+
+    vm.reason = '设备当前只读，不能保存蓝牙名称'
+    vm.ble_name.changed.emit()
+    assert widget.reason_block.isVisible()
+    assert widget.reason_block.tone() == 'info'

@@ -224,6 +224,10 @@ class Banner(QFrame):
         self._refit()
         return button
 
+    def button(self, name: str) -> QPushButton | None:
+        """The button with objectName `name`, or None."""
+        return next((b for b in self._buttons if b.objectName() == name), None)
+
     def buttons(self) -> list[QPushButton]:
         return list(self._buttons)
 
@@ -587,7 +591,7 @@ class Banner(QFrame):
         edge = QColor(tokens.TEXT_PRIMARY)
         edge.setAlpha(16)  # the card outline
         painter.setPen(QPen(edge, 1))
-        painter.setBrush(QColor(tokens.SURFACE_BASE))
+        painter.setBrush(QColor(tokens.SURFACE_CARD))
         painter.drawRoundedRect(body, HEIGHT / 2, HEIGHT / 2)
         shape = QPainterPath()
         shape.addRoundedRect(body, HEIGHT / 2, HEIGHT / 2)
@@ -638,8 +642,12 @@ class BannerStack(QObject):
             self._top_inset = top
         self._relayout()
 
-    def show(self, banner: Banner) -> Banner:
-        """Show `banner`; one with the same key takes the old one's place."""
+    def show(self, banner: Banner, *, behind: bool = False) -> Banner:
+        """Show `banner`; one with the same key takes the old one's place.
+
+        `behind`: goes under the banners already there instead of on top, and
+        later banners still come in above it (the key 8 offer waits behind
+        connection and error notices, design decision 第 4 条)."""
         old = next((b for b in self._banners if banner.key and b.key == banner.key), None)
         banner.setParent(self._host)
         banner.dismissed.connect(lambda b=banner: self._forget(b))
@@ -650,6 +658,8 @@ class BannerStack(QObject):
             old.resized.disconnect()
             old.hide()
             old.deleteLater()
+        elif behind:
+            self._banners.append(banner)
         else:
             self._banners.insert(0, banner)
         self._relayout()

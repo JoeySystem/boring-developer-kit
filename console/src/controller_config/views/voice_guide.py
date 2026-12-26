@@ -21,13 +21,15 @@ from controller_config.i18n import set_translatable_accessible_name, set_transla
 from controller_config.models import AppState
 from controller_config.transactions import ConfigTransactionState, configs_match_readback
 from controller_config.voice_setup import (
-    voice_provider_key, adapted_voice_action, voice_draft_is_scoped,
+    voice_provider, voice_provider_key, adapted_voice_action, voice_draft_is_scoped,
     confirmed_voice_choice, remove_voice_trial, _gesture,
 )
 from controller_config.style import tokens
 from controller_config.views.ui.button import Button
 from controller_config.views.ui.dialog import MEDIUM, Dialog
+from controller_config.views.ui.notice_block import NoticeBlock
 from controller_config.views.ui.status_icon import StatusIcon
+from controller_config.views.ui.visibility import set_shown
 from controller_config.views.voice_practice import VoicePractice
 from controller_config.views.voice_recovery import VoiceRecoveryPanel
 
@@ -103,7 +105,7 @@ class _DemoStage(QWidget):
         painter.drawRoundedRect(key, 14, 14)
         _paint_mic(painter, key.center(), filled=pressed)
         painter.setPen(muted)
-        painter.setFont(_demo_font(10.5))
+        painter.setFont(_demo_font(tokens.FONT_MICRO))
         painter.drawText(QRectF(8, 130, 78, 18), Qt.AlignmentFlag.AlignCenter, demo.key_label)
         # The input box and what is in it.
         field = QRectF(92, 64, body.width() - 108, 62)
@@ -125,7 +127,7 @@ class _DemoStage(QWidget):
                 n += 1
             painter.drawEllipse(QPointF(field.right() - 46, field.top() + 12), 3, 3)
             painter.setPen(QColor(tokens.ACCENT))
-            painter.setFont(_demo_font(10.5))
+            painter.setFont(_demo_font(tokens.FONT_MICRO))
             painter.drawText(QRectF(field.right() - 40, field.top() + 4, 36, 16),
                              Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, translate_ui_text("在听"))
         elif index == 3:   # 等文字出现
@@ -158,7 +160,7 @@ class _DemoStage(QWidget):
             painter.drawText(bubble, Qt.AlignmentFlag.AlignCenter,
                              QFontMetricsF(font).elidedText(text, Qt.TextElideMode.ElideRight, width - 20))
             painter.setPen(muted)
-            painter.setFont(_demo_font(10.5))
+            painter.setFont(_demo_font(tokens.FONT_MICRO))
             painter.drawText(QRectF(bubble.left() - 52, 36, 46, 24),
                              Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, translate_ui_text("已发出"))
         painter.end()
@@ -454,7 +456,7 @@ class VoiceSetupDialog(Dialog):
         for key, label in voice_presets.software_choices(self._host_platform()):
             self.provider.addItem(label, key)
         preferred = (self._confirmed_provider
-                     or (settings.value(self._provider_key, "") if settings is not None else ""))
+                     or voice_provider(settings, self._serial, self._profile_id, mode, default=""))
         if preferred and self.provider.findData(preferred) < 0:
             software = voice_presets.BY_KEY.get(preferred)
             self.provider.addItem(f"{software.label if software else preferred}（已有手动设置）", preferred)
@@ -533,6 +535,7 @@ class VoiceSetupDialog(Dialog):
         self._adapt_notice.setWordWrap(True)
         self._compatibility_notice = QLabel(objectName="voiceShortcutCompatibility")
         self._compatibility_notice.setWordWrap(True)
+        self._compatibility_notice.hide()
         self._shortcut_summary = QLabel(objectName="voiceShortcutSummary")
         self._shortcut_summary.setWordWrap(True)
         body.addWidget(self._custom_toggle)
@@ -564,10 +567,11 @@ class VoiceSetupDialog(Dialog):
         advanced.clicked.connect(lambda: self._custom_toggle.setChecked(not self._custom_toggle.isChecked()))
         links.addWidget(advanced)
         self._device_voice_link = Button("设备级语音键 ›", "text", object_name="voiceHelpDeviceVoice")
-        self._device_voice_link.setVisible(open_device_voice is not None)
         if open_device_voice is not None:
             self._device_voice_link.clicked.connect(open_device_voice)
         links.addWidget(self._device_voice_link)
+        # The links row has no widget yet, so the link has no parent here.
+        set_shown(self._device_voice_link, open_device_voice is not None)
         links.addStretch(1)
         help_layout.addLayout(links)
         self._help_box.hide()
@@ -653,9 +657,11 @@ class VoiceSetupDialog(Dialog):
         footer.setContentsMargins(0, 0, 0, 0)
         footer.setSpacing(6)
         footer.addWidget(self._shortcut_summary)
-        footer.addWidget(self._compatibility_notice)
+        # A shortcut that will not work is an orange-triangle block; what to do next is a grey block
+        # (design decision A5), not loose text by the buttons.
+        footer.addWidget(NoticeBlock(self._compatibility_notice, "warning"))
         footer.addWidget(self._toggle_supported)
-        footer.addWidget(self._adapt_notice)
+        footer.addWidget(NoticeBlock(self._adapt_notice, "info"))
         layout.addWidget(self._binding_footer)
         self._adapt_error_box = _warning_box(self._adapt_error)
         layout.addWidget(self._adapt_error_box)
@@ -1015,7 +1021,7 @@ class VoiceSetupDialog(Dialog):
                 and snapshot.identity.get("serial") == self._serial
                 and snapshot.active_profile_id == self._profile_id
                 and snapshot.compatibility.get("write") is True
-                and not vm.write_transaction.blocks_editing
+                and not vm.write_transaction.blocks_device_operations
                 and not vm.firmware_update.blocks_editing
                 and not vm.calibration.blocks_editing)
 
@@ -1069,7 +1075,7 @@ class VoiceSetupDialog(Dialog):
                     name = self._short_name if self._short_name is not None else mapping.get("short_name", "")
                     vm.set_mapping(self._profile_id, self._control_id, name, expected)
                 self._adapt_candidate = copy.deepcopy(vm.draft.config)
-            vm.prepare_device_write(confirm_after_validation=True)
+            vm.write_now()
         except ValueError as exc:
             self._adapting = False
             set_translatable_text(self._adapt_error, str(exc))
@@ -1105,13 +1111,13 @@ class VoiceSetupDialog(Dialog):
         self._refresh()
 
     def reject(self):
-        if self._adapting and (self._vm is None or self._vm.write_transaction.blocks_editing):
+        if self._adapting and (self._vm is None or self._vm.write_transaction.blocks_device_operations):
             return
         if (self._vm is not None and self._adapt_candidate is not None
                 and self._vm.draft is not None
                 and self._vm.draft.serial == self._serial
                 and self._vm.draft.config == self._adapt_candidate
-                and not self._vm.write_transaction.blocks_editing):
+                and not self._vm.write_transaction.blocks_device_operations):
             self._vm._before_draft_change()
             self._vm.draft.config = copy.deepcopy(self._adapt_previous_config)
             self._vm._notify_draft_changed()

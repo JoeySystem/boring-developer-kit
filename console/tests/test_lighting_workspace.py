@@ -45,7 +45,7 @@ def test_lighting_wall_layout_preview_and_controls(session, qtbot, width, langua
     level = editor._lighting_brightness
     assert level.isVisible()
     assert light.rect().contains(level.mapTo(light, level.rect().topRight()))
-    assert not window._save_banner.is_shown()  # nothing to save yet
+    assert not window._save_banner.is_shown()  # nothing failed
     assert window.findChild(QPushButton, "expandScreenIcons").isVisible()
 
     # Pick key 9 on the device picture, give it a preset: the key shows it at once.
@@ -59,15 +59,10 @@ def test_lighting_wall_layout_preview_and_controls(session, qtbot, width, langua
     assert editor.lighting_value()["under_key"][8] == {"r": 255, "g": 59, "b": 92}
     assert stage.key_colors()["key.9"] == (255, 59, 92)
     assert len(gateway.commands) == before  # Local preview does not write hardware.
-    assert window.findChild(QLabel, "preferencesSyncSummary").text() == (
-        "Changes not saved to device yet" if language == "en_US" else "有修改，还没存进设备"
-    )
-    banner = window._save_banner
-    qtbot.waitUntil(banner.isVisible)
-    assert window.findChild(QPushButton, "savePreferencesToDevice").isVisible()
-    tabs_bottom = window._nav_buttons["settings"].mapTo(window, window._nav_buttons["settings"].rect().bottomLeft()).y()
-    assert banner.mapTo(window, banner.rect().topLeft()).y() > tabs_bottom
-    assert banner.mapTo(window, banner.rect().bottomLeft()).y() < light.mapTo(window, light.rect().topLeft()).y()
+    # No 保存到设备: written by itself 2 s after the last change.
+    assert vm.autosave.status.state.value == "pending"
+    assert window.findChild(QPushButton, "savePreferencesToDevice") is None
+    assert window._device_status.save_ring.isVisible()
 
     # 屏幕 opens two cells wide over 震动, and the other way round; one at a time.
     values = editor.values()
@@ -158,9 +153,17 @@ def test_preview_preserves_configured_color_values_and_level_order(session, qtbo
     assert len(gateway.commands) == before
 
 
-def test_sync_actions_remain_clickable_when_settings_are_locked(session, monkeypatch):
+def _failed_write(vm, gateway):
+    """The user stopped for 2 s and the device said no: the "没保存上" banner."""
+    from controller_config.protocol.bootstrap import BootstrapError, BootstrapKind
+    vm.autosave.flush()
+    gateway.command_failed.emit("VALIDATE_CONFIG", BootstrapError(
+        BootstrapKind.READ_FAILED, "设备命令执行失败", "VALIDATION_FAILED", error_name="VALIDATION_FAILED"))
+    assert vm.autosave.status.state.value == "failed"
+
+
+def test_writing_never_locks_the_page_and_an_unknown_result_offers_its_check(session, monkeypatch):
     from dataclasses import replace
-    from PySide6.QtWidgets import QMessageBox
     from controller_config.transactions import ConfigTransactionState
     from test_write_transaction import _ack
     window, vm, gateway, snapshot, _store = session
@@ -168,17 +171,14 @@ def test_sync_actions_remain_clickable_when_settings_are_locked(session, monkeyp
     vm.navigate("lighting")
     vm.screen_icon.attach(None)
     vm.screen_glyphs.attach(None)
-    vm.prepare_device_write()
-    gateway.command_completed.emit("VALIDATE_CONFIG", _ack("VALIDATE_CONFIG"))
-    # ② 确认写入设备？ on the banner is the question; no second message box.
-    confirm = window.findChild(QPushButton, "confirmConfigurationWrite")
-    assert confirm.isEnabled()
     from controller_config.views.ui import notice
-    monkeypatch.setattr(notice, "ask", lambda *_a, **_k: pytest.fail("asked twice"))
-    monkeypatch.setattr(notice, "choose", lambda *_a, **_k: pytest.fail("asked twice"))
-    confirm.click()
-    assert gateway.commands[-1].name == "SET_CONFIG"
-    assert not window.findChild(PreferencesEditor)._light_card.isEnabled()
+    monkeypatch.setattr(notice, "ask", lambda *_a, **_k: pytest.fail("asked"))
+    monkeypatch.setattr(notice, "choose", lambda *_a, **_k: pytest.fail("asked"))
+    vm.autosave.flush()
+    gateway.command_completed.emit("VALIDATE_CONFIG", _ack("VALIDATE_CONFIG"))
+    assert gateway.commands[-1].name == "SET_CONFIG"   # no confirmation
+    assert window.findChild(QPushButton, "confirmConfigurationWrite") is None
+    assert window.findChild(PreferencesEditor)._light_card.isEnabled()   # not locked while writing
     vm._write_transaction = replace(vm.write_transaction, state=ConfigTransactionState.UNKNOWN)
     vm.changed.emit(vm.model)
     assert window._save_banner.kind().value == "unknown"
@@ -189,16 +189,18 @@ def test_sync_actions_remain_clickable_when_settings_are_locked(session, monkeyp
     dialog.reject()
 
 
-def test_unsaved_lighting_banner_stays_on_every_tab_at_90(session, qtbot):
-    """the designer: 页签下面那一条要保留; every right-hand banner starts 90 from the top (design decision items 6, 7)."""
+def test_failed_write_banner_stays_on_every_tab_at_90(session, qtbot):
+    """The "没保存上" banner stays on every tab until the write goes through;
+    every right-hand banner starts 90 from the top."""
     from controller_config.views.main_window import SAVE_BANNER_TOP
 
-    window, vm, *_ = session
+    window, vm, gateway, *_ = session
     window.resize(1280, 800)
     window.show()
     vm.navigate("lighting")
     editor = window.findChild(PreferencesEditor)
     editor._lighting_brightness.setValue(2)
+    _failed_write(vm, gateway)
     banner = window._save_banner
     qtbot.waitUntil(banner.isVisible)
     page_top = window._page_area.mapTo(window, window._page_area.rect().topLeft()).y()
@@ -218,11 +220,12 @@ def test_save_banner_right_edge_meets_the_wall(session, qtbot, size):
     """-08 答复第 4 件 (Agent's reading): the banner's right edge is the wall's right edge."""
     from PySide6.QtCore import QPoint
 
-    window, vm, *_ = session
+    window, vm, gateway, *_ = session
     window.resize(*size)
     window.show()
     vm.navigate("lighting")
     window.findChild(PreferencesEditor)._lighting_brightness.setValue(2)
+    _failed_write(vm, gateway)
     banner = window._save_banner
     qtbot.waitUntil(banner.isVisible)
     wall = window.findChild(PreferencesEditor)

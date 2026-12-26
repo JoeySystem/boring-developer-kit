@@ -22,6 +22,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, Q
 from PySide6.QtWidgets import QWidget
 
 from controller_config.accessibility import system_reduces_motion
+from controller_config.i18n import translate_ui_text as tr
 from controller_config.style import tokens
 
 STATES = ("off", "busy", "wait", "ok", "error")
@@ -76,10 +77,10 @@ class StatusIcon(QWidget):
         if waiting_for not in {"you", "device"}:
             raise ValueError(f"Unknown waiting_for: {waiting_for}")
         self._state, self._waiting_for = state, waiting_for
-        self.setAccessibleName({
+        self.setAccessibleName(tr({
             "off": "还没开始", "busy": "正在进行", "ok": "已完成", "error": "出错",
             "wait": "等你操作" if waiting_for == "you" else "等待设备",
-        }[state])
+        }[state]))
         if state == "busy" and self.isVisible() and not self._reduce_motion:
             self._timer.start()
         elif state != "busy":
@@ -109,7 +110,8 @@ class StatusIcon(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802 - Qt virtual method
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        side = float(self._size)
+        # Its own box, which is its side unless someone resized it: never draw past it.
+        side = float(min(self._size, self.width(), self.height()))
         stroke = max(1.2, side / 11)
         # Keep strokes inside the box: radius accounts for the pen width.
         circle = QRectF(stroke / 2 + 0.5, stroke / 2 + 0.5, side - stroke - 1, side - stroke - 1)

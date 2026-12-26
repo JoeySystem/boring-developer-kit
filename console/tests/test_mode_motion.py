@@ -256,3 +256,60 @@ def test_going_out_keeps_the_device_as_it_was_until_the_sheet_has_passed(qtbot, 
     assert stage.before_picture() is not None and not stage.before_picture().isNull()
     stage.play_link(None)
     assert stage.before_picture() is None
+
+
+# -- 断开再重连 ------------------------------------------------
+
+def _device_rect_in_window(window):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtWidgets import QWidget
+    device = window.findChild(QWidget, "modeDevice")
+    return device.mapTo(window, QPoint(0, 0)), device.size()
+
+
+def test_disconnected_device_keeps_the_size_and_place_it_has_connected(session, qtbot):  # noqa: F811
+    window, vm, gateway, snapshot, _ = session
+    window.resize(960, 640)
+    vm.navigate("overview")
+    qtbot.wait(300)
+    connected = _device_rect_in_window(window)
+    gateway.disconnected.emit("USB 已断开")
+    qtbot.wait(LINK_OUT_SECONDS * 1000 + 300)
+    area = window._connection_area
+    assert area.isVisible()                               # 重新连接 is still offered…
+    assert area.parentWidget() is window._page_area       # …floating over the page, not above it
+    assert _device_rect_in_window(window) == connected
+    gateway.snapshot_ready.emit(snapshot)
+    qtbot.wait(LINK_IN_SECONDS * 1000 + 300)
+    assert _device_rect_in_window(window) == connected
+    assert not area.isVisible()
+
+
+def test_reconnect_wash_greys_the_device_not_a_square_around_it(qtbot, monkeypatch):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QColor, QPixmap
+    from PySide6.QtWidgets import QWidget
+    monkeypatch.setattr(mode_motion, "system_reduces_motion", lambda: False, raising=False)
+    import controller_config.views.mode_page as mode_page
+    monkeypatch.setattr(mode_page, "system_reduces_motion", lambda: False, raising=False)
+    stage = ModeStage()
+    qtbot.addWidget(stage)
+    stage.resize(960, 600)
+    stage.set_state(StageState(connected=True))
+    stage.show()
+    qtbot.wait(20)
+    started = time.monotonic() - LINK_IN_SECONDS * 0.2
+    stage.play_link(Link("in", started))
+    monkeypatch.setattr(mode_motion.Link, "sweep_progress", lambda self, now=None: 0.0)
+    overlay = stage.link_overlay
+    picture = QPixmap(overlay.size())
+    picture.fill(QColor("#3C8A4E"))
+    overlay.render(picture, QPoint(0, 0), overlay.rect(), QWidget.RenderFlag.DrawChildren)
+    image = picture.toImage()
+    geometry = stage.device.geometry()
+    green = QColor("#3C8A4E").rgb()
+    # The device's top-left corner lies outside its rounded body: the floor shows through.
+    assert image.pixel(geometry.left() + 2, geometry.top() + 2) == green
+    # The middle of the body is washed.
+    assert image.pixel(geometry.center().x(), geometry.top() + geometry.height() // 3) != green
+    stage.play_link(None)

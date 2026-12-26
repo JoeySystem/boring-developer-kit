@@ -39,7 +39,7 @@ from shiboken6 import isValid
 
 from controller_config.views.ui import notice
 from controller_config.build_identity import BuildIdentity
-from controller_config.firmware_release import RemoteFirmwareCheck, RemoteFirmwareState
+from controller_config.firmware_release import RemoteFirmwareCheck, RemoteFirmwareState, firmware_version_label
 from controller_config.firmware_update import FirmwareUpdateState, FirmwareUpdateTransaction
 from controller_config.i18n import LanguageManager, set_translatable_text, translate_ui_text
 from controller_config.models import AppState, DeviceSnapshot, ScreenModel
@@ -65,6 +65,7 @@ from controller_config.views.ui.clamped_label import ClampedLabel
 from controller_config.views.ui.firmware_steps import FirmwareSteps, step_of, step_states
 from controller_config.views.ui.progress_ring import ProgressRingRow
 from controller_config.views.ui.status_icon import StatusIcon
+from controller_config.views.ui.visibility import set_shown
 
 # Wall buttons keep the old buttonRole (read by tests and the global sheet) and
 # take the wall's pill look.
@@ -249,7 +250,7 @@ class FirmwarePage:
             replace(transaction, message="", received_size=0, in_flight_size=0),
             remote_render_input,
             self._view_model.calibration.blocks_editing,
-            self._view_model.write_transaction.blocks_editing,
+            self._view_model.write_transaction.blocks_device_operations,
             self._factory_reset_available(model.snapshot),
             model.snapshot.connection_kind if model.snapshot is not None else "",
             self._language_manager.language,
@@ -358,7 +359,7 @@ class FirmwarePage:
         )
         badge.setProperty("capabilityState", capability)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setVisible(capability is not True)
+        set_shown(badge, capability is not True)
         header_row.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
         header_row.addStretch(1)
         wall = SettingsWall("updates", header=header)
@@ -415,16 +416,14 @@ class FirmwarePage:
         )
         focus.box.addSpacing(6)
         current = QLabel(
-            snapshot.versions.get("firmware", "—") if snapshot else "—",
+            firmware_version_label(snapshot.versions.get("firmware"), snapshot.versions.get("build_id"))
+            if snapshot else "—",
             objectName="firmwareCurrentVersion",
         )
-        current.setStyleSheet("font-size: 28px; font-weight: 600;")
+        current.setStyleSheet(f"font-size: {tokens.FONT_DISPLAY}px; font-weight: 600;")
         current.setTextFormat(Qt.TextFormat.PlainText)
         current.setWordWrap(True)
         focus.box.addWidget(current)
-        if snapshot and snapshot.versions.get("build_id"):
-            focus.box.addWidget(_note(str(snapshot.versions["build_id"]).split("-g", 1)[0],
-                                      "firmwareCurrentBuild", translate=False))
         if snapshot:
             origin_text = {
                 "official": "官方固件",
@@ -434,7 +433,7 @@ class FirmwarePage:
             focus.box.addWidget(_note(origin_text, "firmwareOrigin"))
         if package_ready and remote.state is not RemoteFirmwareState.DOWNLOADED:
             target = _note(translate_ui_text("已准备：{version}").format(
-                version=_firmware_version_display(package.version, package.build_id),
+                version=firmware_version_label(package.version, package.build_id),
             ), "firmwareTargetVersion", translate=False)
             focus.box.addWidget(target)
         release_notes: QLabel | None = None
@@ -443,7 +442,7 @@ class FirmwarePage:
             release_label = "新版本：{version}" if remote.state is RemoteFirmwareState.AVAILABLE else "官方版本：{version}"
             release_details = QLabel(objectName="remoteFirmwareReleaseSummary")
             set_translatable_text(release_details, release_label.format(
-                version=_firmware_version_display(release.version, release.build_id),
+                version=firmware_version_label(release.version, release.build_id),
             ))
             release_details.setWordWrap(True)
             release_details.setTextFormat(Qt.TextFormat.PlainText)
@@ -456,6 +455,26 @@ class FirmwarePage:
                 str(release.manifest.get("release_notes", translate_ui_text("未提供"))),
                 object_name="remoteFirmwareReleaseNotes",
             )
+        # The status line sits under the version, like the 设备固件 card: on an
+        # error an orange triangle goes in front and the words stay grey.
+        online_message = ClampedLabel(
+            transaction.message if show_transaction_progress or package_ready
+            else self._view_model.firmware_online_message,
+            lines=2,
+            object_name="firmwareMessage" if show_transaction_progress else "remoteFirmwareMessage",
+        )
+        online_message.setStyleSheet(f"color: {tokens.TEXT_SECONDARY};")
+        message_failed = (remote.state is RemoteFirmwareState.FAILED
+                          or transaction.state is FirmwareUpdateState.FAILED)
+        message_row = QHBoxLayout()
+        message_row.setContentsMargins(0, 4, 0, 0)
+        message_row.setSpacing(8)
+        if message_failed:
+            failed_icon = StatusIcon("error", size=tokens.CHECK_SIZE)
+            failed_icon.setObjectName("firmwareMessageFailed")
+            message_row.addWidget(failed_icon, 0, Qt.AlignmentFlag.AlignTop)
+        message_row.addWidget(online_message, 1)
+        focus.box.addLayout(message_row)
         focus.spacer()
 
         # 进度条点阵样式 定稿 v1: a medium ring on the left, the words on the right.
@@ -534,7 +553,7 @@ class FirmwarePage:
                 and self._view_model.firmware_connection_ready
                 and not transaction.is_busy
                 and (model.state is AppState.FIRMWARE_MAINTENANCE or not self._view_model.calibration.blocks_editing)
-                and (model.state is AppState.FIRMWARE_MAINTENANCE or not self._view_model.write_transaction.blocks_editing)
+                and (model.state is AppState.FIRMWARE_MAINTENANCE or not self._view_model.write_transaction.blocks_device_operations)
             )
             check_online.clicked.connect(self._check_remote)
             online_buttons.addWidget(check_online)
@@ -588,16 +607,6 @@ class FirmwarePage:
         online_buttons.addStretch(1)
         focus.box.addLayout(online_buttons)
 
-        online_message = ClampedLabel(
-            transaction.message if show_transaction_progress or package_ready
-            else self._view_model.firmware_online_message,
-            lines=2,
-            object_name="firmwareMessage" if show_transaction_progress else "remoteFirmwareMessage",
-        )
-        online_message.setStyleSheet(
-            "color: #dc9b86;" if remote.state is RemoteFirmwareState.FAILED else f"color: {tokens.TEXT_SECONDARY};"
-        )
-        focus.box.addWidget(online_message)
         if snapshot is not None and snapshot.connection_kind == "bluetooth":
             focus.box.addWidget(_note("安装需要连接 USB", "firmwareUsbHint"))
         wall.place(focus, 0, 0)
@@ -706,7 +715,7 @@ class FirmwarePage:
                 and not transaction.blocks_editing
                 and not show_remote_progress
                 and (model.state is AppState.FIRMWARE_MAINTENANCE or not self._view_model.calibration.blocks_editing)
-                and (model.state is AppState.FIRMWARE_MAINTENANCE or not self._view_model.write_transaction.blocks_editing)
+                and (model.state is AppState.FIRMWARE_MAINTENANCE or not self._view_model.write_transaction.blocks_device_operations)
             )
             recovery.clicked.connect(self.prepare_bundled_recovery)
             manual_buttons.append(recovery)
@@ -737,7 +746,7 @@ class FirmwarePage:
         ))
         if package is not None:
             package_box.addWidget(_note(translate_ui_text("已准备：{version}").format(
-                version=_firmware_version_display(package.version, package.build_id)
+                version=firmware_version_label(package.version, package.build_id)
             ), "firmwarePackageSummary", translate=False))
             source_text = {"official": "官方固件 · 发布签名已验证", "custom": "自定义固件 · 未经官方验证"}.get(
                 package.source_kind, "固件来源尚未确认")
@@ -757,7 +766,7 @@ class FirmwarePage:
         ))
         connection_notice = _note("更新完成前，请保持 USB 连接。设备会自动重启。",
                                   "firmwareConnectionNotice", lines=None, clamp=True)
-        connection_notice.setVisible(transaction.is_busy)
+        set_shown(connection_notice, transaction.is_busy)
         transaction_box.addWidget(connection_notice, 1)
         if not transaction.is_busy:
             transaction_box.addStretch(1)
@@ -789,13 +798,14 @@ class FirmwarePage:
             package_toggle.setText(
                 ("▾ " if expanded else "▸ ") + translate_ui_text("高级选项 · 自定义固件与详情")
             )
-            file_panel.setVisible(not busy_panel and not expanded)
-            package_card.setVisible(not busy_panel and expanded)
+            # set_shown: the first call comes before the panels are in the window.
+            set_shown(file_panel, not busy_panel and not expanded)
+            set_shown(package_card, not busy_panel and expanded)
 
         show_panels(self._package_options_open)
         package_toggle.toggled.connect(show_panels)
-        transaction_card.setVisible(busy_panel)
-        package_toggle.setVisible(not busy_panel)
+        set_shown(transaction_card, busy_panel)
+        set_shown(package_toggle, not busy_panel)
         for panel in (file_panel, package_card, transaction_card):
             install_tile.box.addWidget(panel, 1)
         install_tile.box.addWidget(package_toggle, 0, Qt.AlignmentFlag.AlignLeft)
@@ -854,7 +864,9 @@ class FirmwarePage:
         remote = self._view_model.remote_firmware
         if remote.restoration:
             return "切换到官方固件…"
-        return "安装最新版固件…"
+        # the button says what the click does next, with no "…":
+        # download first, install once the package is here.
+        return "安装最新版固件" if remote.state is RemoteFirmwareState.DOWNLOADED else "下载最新版固件"
 
     def _prepare_remote_install(self) -> None:
         self._install_after_remote_download = True
@@ -1009,15 +1021,22 @@ class FirmwarePage:
         text = (
             warning + translate_ui_text("设备：{serial}\n当前版本：{current}\n目标版本：{target}\n\n安装期间请保持 USB 连接。设备会重启，请等待控制台确认更新结果。").format(
                 serial=snapshot.identity.get("serial", "—"),
-                current=_firmware_version_display(snapshot.versions.get("firmware", "—"), snapshot.versions.get("build_id", "")),
-                target=_firmware_version_display(package.version, package.build_id),
+                current=firmware_version_label(snapshot.versions.get("firmware"), snapshot.versions.get("build_id")),
+                target=firmware_version_label(package.version, package.build_id),
             )
         )
         install_label = "安装自定义固件" if package.source_kind == "custom" else "安装官方固件"
+        # Updating to official firmware is the
+        # ordinary path, so 安装官方固件 is the orange primary on the right and Return installs.
+        # Anything that replaces the user's own code (custom firmware, back to official) keeps
+        # the danger rule: no orange, 取消 cream and the default.
+        risky = bool(warning)
         if notice.choose(
             self._window, "确认安装固件", text,
-            [("install", install_label), ("cancel", "取消")],
-            default="cancel", escape="cancel", danger=True, object_name="firmwareInstallConfirm",
+            [("install", install_label), ("cancel", "取消")] if risky
+            else [("cancel", "取消"), ("install", install_label)],
+            default="cancel" if risky else "install", escape="cancel", danger=risky,
+            object_name="firmwareInstallConfirm",
         ) != "install":
             return
         try:
@@ -1048,12 +1067,6 @@ class FirmwarePage:
             self._view_model.navigate("overview")
         except ValueError as exc:
             notice.alert(self._window, "无法退出固件维护", str(exc))
-
-
-def _firmware_version_display(version: str, build_id: str | None) -> str:
-    # Keep same-version daily builds distinguishable; the complete ID stays in details.
-    build = (build_id or "").split("-g", 1)[0]
-    return f"{version} · {build}" if build else version
 
 
 def _configure_remote_firmware_progress(

@@ -1,4 +1,4 @@
-"""Customer SH-011/012/013/014/018: complete configuration journeys."""
+"""Customer support case: complete configuration journeys."""
 import copy
 
 import pytest
@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton, QScrollArea, QWidg
 from controller_config.transactions import ConfigTransactionState
 from controller_config.views.action_editor import ActionEditor
 from controller_config.views.mode_page import ModeStage
-from controller_config.save_banner_state import SaveBannerKind
+from controller_config.autosave import AutosaveState
 from controller_config.views.preferences_editor import PreferencesEditor
 from test_session_recovery import session
 from test_write_transaction import _ack, _active_status
@@ -40,27 +40,25 @@ def complete_write(vm, gateway, snapshot):
     return generation
 
 
-def test_mapping_apply_disables_without_changes_and_after_readback(session):
+def test_mapping_edit_is_written_by_itself_and_not_again_after_readback(session):
     window, vm, gateway, snapshot, _ = session
     window._select_physical_control('key.9')
-    bar = _stage(window).bar
-    assert not bar.save.isVisible()          # nothing typed: nothing to save
+    assert vm.autosave.status.state is AutosaveState.IDLE   # nothing typed: nothing to write
     editor = window.findChild(ActionEditor)
     editor.set_action({'type': 'key', 'usage': 27, 'modifiers': []})
-    bar = _stage(window).bar
-    assert bar.save.isVisible() and bar.save.isEnabled()
-    bar.save.click()
+    assert vm.autosave.status.state is AutosaveState.PENDING
+    assert _stage(window).bar.state().right == 'pending'
+    vm.autosave.flush()   # the user stopped for 2 s (design decision B: no 保存到设备)
     assert window.findChild(QPushButton, 'saveMappingDraft').isHidden()
     generation = complete_write(vm, gateway, snapshot)
-    bar = _stage(window).bar
-    assert not bar.save.isVisible() and bar.state().right in {'saved', 'synced'}
+    assert vm.autosave.status.state is AutosaveState.WRITTEN
+    assert _stage(window).bar.state().right in {'saved', 'synced'}
     commands = list(gateway.commands)
-    window.findChild(QPushButton, 'applyMappingToDevice').click()   # nothing changed: no write
+    vm.autosave.flush()   # nothing changed: no write
     assert gateway.commands == commands
     assert vm.model.snapshot.config_result['generation'] == generation
     window.findChild(QLineEdit, 'mappingShortNameEditor').setText('New name')
-    bar = _stage(window).bar
-    assert bar.save.isVisible() and bar.save.isEnabled()
+    assert vm.autosave.status.state is AutosaveState.PENDING
 
 
 def test_two_mapping_writes_read_back_and_survive_same_device_reconnect(session):
@@ -110,52 +108,44 @@ def test_connected_mapping_flow_has_one_customer_action_and_offline_keeps_local_
     assert not local.isHidden()
 
 
-def test_haptic_has_direct_apply_and_becomes_synced_after_readback(session):
+def test_haptic_change_is_written_by_itself_and_read_back(session):
     window, vm, gateway, snapshot, _ = session
     vm.navigate('lighting')
     vm.screen_icon.attach(None)
     vm.screen_glyphs.attach(None)
-    banner = window._save_banner  # 灯光页 v0.4 第 5 张: no changes, no banner
-    assert not banner.is_shown()
+    assert not window._save_banner.is_shown()   # nothing failed, no banner
     editor = window.findChild(PreferencesEditor)
     editor._haptic_enabled.setChecked(not editor._haptic_enabled.isChecked())
-    assert banner.kind() is SaveBannerKind.DIRTY
-    button = window.findChild(QPushButton, 'savePreferencesToDevice')
-    assert button.isEnabled()
-    assert not vm.draft.is_dirty  # No separate save-draft click.
-    button.click()
-    assert window.findChild(QPushButton, 'savePreferencesDraft') is None
+    assert vm.autosave.status.state is AutosaveState.PENDING
+    assert window.findChild(QPushButton, 'savePreferencesToDevice') is None
+    vm.autosave.flush()   # the editor's values go into the draft, then to the device
     complete_write(vm, gateway, snapshot)
-    assert banner.kind() is SaveBannerKind.SAVED
-    assert window.findChild(QLabel, 'preferencesSyncSummary').text() == '已存进设备'
-    assert not window.findChild(QWidget, 'lightingSyncCard').findChildren(QWidget, 'card')
+    assert vm.autosave.status.state is AutosaveState.WRITTEN
+    assert window._device_status.save_state() is AutosaveState.WRITTEN
+    assert not window._save_banner.is_shown()
 
 
-def test_connected_preferences_flow_has_one_customer_action_and_offline_keeps_local_save(session):
+def test_preferences_edit_offline_stays_on_this_computer_without_a_banner(session):
     window, vm, gateway, _snapshot, _ = session
     vm.navigate('lighting')
     editor = window.findChild(PreferencesEditor)
-    editor._display_brightness.setValue(editor._display_brightness.value() + 1)
-    device = window.findChild(QPushButton, 'savePreferencesToDevice')
-    assert device is not None and device.isEnabled()
-    assert window.findChild(QPushButton, 'savePreferencesDraft') is None
-
     gateway.disconnected.emit('unplugged')
-    assert window._save_banner.kind() is SaveBannerKind.OFFLINE
-    assert window.findChild(QPushButton, 'savePreferencesToDevice') is None
-    local = window.findChild(QPushButton, 'savePreferencesDraft')
-    assert local is not None and local.isEnabled()
+    editor = window.findChild(PreferencesEditor)
+    editor._display_brightness.setValue(editor._display_brightness.value() + 1)
+    vm.autosave.flush()
+    assert vm.draft.is_dirty                      # kept in the draft
+    assert vm.autosave.status.state is AutosaveState.PENDING
+    assert vm.autosave.status.reason == 'offline'
+    assert not window._save_banner.is_shown()     # not a failure
 
 
 @pytest.mark.parametrize('selected', [None, 'key.9'])
-def test_generic_save_writes_without_a_second_confirmation(session, selected):
+def test_autosave_writes_without_a_confirmation(session, selected):
     window, vm, gateway, snapshot, _ = session
     if selected:
         window._select_physical_control(selected)
     vm.rename_profile(snapshot.active_profile_id, 'Changed')
-    save = _stage(window).bar.save
-    assert save.isVisible() and save.isEnabled()
-    save.click()
+    vm.autosave.flush()
     complete_write(vm, gateway, snapshot)
     assert window.findChild(QPushButton, 'confirmConfigurationWrite') is None
 
@@ -167,7 +157,7 @@ def test_mode_context_identifies_edited_profile_without_switching_it(session):
         gateway.status_updated.emit({**vm.model.snapshot.status, 'operating_mode': mode})
         stage = _stage(window)
         assert stage.bar.profile_label.text() == vm.draft.profile(vm.draft.config['active_profile'])['name']
-        assert stage.state().word == 'NORMAL' and window._configuration_mode == 'normal'
+        assert stage.state().word == 'BORING' and window._configuration_mode == 'normal'
         assert vm.draft.config == config
 
 
@@ -197,7 +187,7 @@ def test_mapping_write_keeps_container_selection_and_visible_actions(session, qt
     position = scroll.verticalScrollBar().value()
     assert position == 0
     window.findChild(QLineEdit, 'mappingShortNameEditor').setText('Changed')
-    _stage(window).bar.save.click()
+    vm.autosave.flush()
     qtbot.wait(60)
     assert window.findChild(QScrollArea, 'overviewScroll') is scroll
     assert scroll.verticalScrollBar().value() == min(position, scroll.verticalScrollBar().maximum()), (position, scroll.verticalScrollBar().maximum())

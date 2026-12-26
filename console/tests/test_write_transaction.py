@@ -130,7 +130,7 @@ def test_one_click_write_does_not_let_icon_read_preempt_validated_config(contrac
     view_model.prepare_device_write(confirm_after_validation=True)
 
     assert view_model.write_transaction.state is ConfigTransactionState.VALIDATING
-    assert view_model.write_transaction.blocks_editing
+    assert view_model.write_transaction.blocks_device_operations
     view_model.refresh_screen_glyphs()
     assert not view_model.screen_glyphs.busy
 
@@ -250,20 +250,9 @@ def test_draft_change_after_validation_requires_validation_again(contract) -> No
     gateway.command_completed.emit("VALIDATE_CONFIG", _ack("VALIDATE_CONFIG"))
     view_model.rename_profile(snapshot.active_profile_id, "Changed after validation")
 
-    assert view_model.write_transaction.state is ConfigTransactionState.IDLE
-    assert [command.name for command in gateway.commands] == ["VALIDATE_CONFIG"]
-
-
-def test_cancelling_confirmation_keeps_dirty_draft_without_sending_set(contract) -> None:
-    view_model, gateway, _snapshot = _dirty_view_model(contract)
-    view_model.prepare_device_write()
-    gateway.command_completed.emit("VALIDATE_CONFIG", _ack("VALIDATE_CONFIG"))
-
-    view_model.cancel_device_write_confirmation()
-
-    assert view_model.write_transaction.state is ConfigTransactionState.IDLE
-    assert [command.name for command in gateway.commands] == ["VALIDATE_CONFIG"]
-    assert view_model.draft is not None and view_model.draft.is_dirty
+    # The validated copy is stale: it is never confirmed; only the latest goes out.
+    assert view_model.write_transaction.state is not ConfigTransactionState.AWAITING_CONFIRMATION
+    assert "SET_CONFIG" not in [command.name for command in gateway.commands]
 
 
 def test_lost_set_ack_reconciles_without_retrying_set(contract) -> None:
@@ -409,18 +398,17 @@ def test_transport_failure_after_set_enters_unknown_without_retry(contract) -> N
     assert view_model.draft is not None and view_model.draft.is_dirty
 
 
-def test_unknown_must_reconcile_before_editing_or_starting_another_write(contract) -> None:
+def test_unknown_must_reconcile_before_starting_another_write(contract) -> None:
     view_model, gateway, snapshot = _dirty_view_model(contract)
     view_model.prepare_device_write()
     gateway.command_completed.emit("VALIDATE_CONFIG", _ack("VALIDATE_CONFIG"))
     view_model.confirm_device_write()
     gateway.failure.emit(BootstrapKind.READ_FAILED, "设备连接已中断", "short write")
 
-    try:
-        view_model.rename_profile(snapshot.active_profile_id, "Must reconcile")
-        raise AssertionError("UNKNOWN transaction allowed a draft edit")
-    except ValueError as exc:
-        assert "不能修改本地草稿" in str(exc)
+    # Editing stays possible (autosave, design decision B); the result is still unknown.
+    view_model.rename_profile(snapshot.active_profile_id, "Edited while unknown")
+    view_model.autosave.flush()
+    assert view_model.draft.config["profiles"][0]["name"] == "Edited while unknown"
     try:
         view_model.prepare_device_write()
         raise AssertionError("UNKNOWN transaction allowed another write")
@@ -481,13 +469,15 @@ def test_reconnect_to_old_config_finishes_failed_instead_of_staying_pending(cont
     gateway.disconnected.emit("gone")
     gateway.snapshot_ready.emit(snapshot)
 
-    assert view_model.write_transaction.state is ConfigTransactionState.FAILED
-    assert "未落盘" in view_model.write_transaction.message
+    # The readback says FAILED (still the old config); after reconnecting
+    # autosave tries once more, from validation, not by resending SET_CONFIG.
+    assert view_model.write_transaction.state is ConfigTransactionState.VALIDATING
+    assert gateway.commands[-1].name == "VALIDATE_CONFIG"
     assert [command.name for command in gateway.commands].count("SET_CONFIG") == 1
     assert view_model.draft is not None and view_model.draft.is_dirty
 
 
-def test_unknown_reconcile_to_unchanged_base_allows_edit_without_retry(contract) -> None:
+def test_unknown_reconcile_to_unchanged_base_retries_by_validating_once(contract) -> None:
     view_model, gateway, snapshot = _dirty_view_model(contract)
     view_model.prepare_device_write()
     gateway.command_completed.emit("VALIDATE_CONFIG", _ack("VALIDATE_CONFIG"))
@@ -498,10 +488,10 @@ def test_unknown_reconcile_to_unchanged_base_allows_edit_without_retry(contract)
     assert gateway.scan_calls == 1
     gateway.snapshot_ready.emit(snapshot)
 
-    assert view_model.write_transaction.state is ConfigTransactionState.FAILED
-    assert "未落盘" in view_model.write_transaction.message
+    # Reconciled to "not written"; autosave validates again by itself once.
+    assert view_model.write_transaction.state is ConfigTransactionState.VALIDATING
     view_model.rename_profile(snapshot.active_profile_id, "Retry after reconciliation")
-    assert view_model.write_transaction.state is ConfigTransactionState.IDLE
+    assert view_model.draft.is_dirty
     assert [command.name for command in gateway.commands].count("SET_CONFIG") == 1
 
 
@@ -530,7 +520,7 @@ def test_validation_failure_card_exposes_details_on_demand(contract, qtbot):
         error_name="VALIDATION_FAILED"))
     assert view_model.write_transaction.message == "设备拒绝候选配置"
     card = MainWindow._write_transaction_card(SimpleNamespace(_view_model=view_model),
-                                              snapshot, False, show_prepare=False)
+                                              snapshot, False)
     qtbot.addWidget(card)
     card.show()
     detail = card.findChild(QLabel, "configurationWriteTechnical")

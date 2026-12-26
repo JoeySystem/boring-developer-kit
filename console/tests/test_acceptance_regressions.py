@@ -29,7 +29,7 @@ def test_profile_menu_survives_codex_traffic_counter_update(qtbot, contract):
     model.start()
     qtbot.waitUntil(lambda: model.draft is not None)
     # A first connection lets the found clip's ending play (about 1.6 s) first.
-    qtbot.waitUntil(lambda: window._connection_transition_model is None, timeout=3500)
+    qtbot.waitUntil(lambda: window._connection_transition_model is None, timeout=4000)  # the connect ending, 0.26 s longer since the lit keys fade (0.3.2)
     qtbot.wait(400)
     # The set's name chip on the Mode page's bottom bar opens 全部方案 (Mode页 定稿 v1, 10);
     # each screen's ··· opens that screen's menu.
@@ -77,6 +77,9 @@ def test_native_quit_action_uses_draft_cancel_and_discard(qtbot, qapp, contract,
     model.start()
     qtbot.waitUntil(lambda: model.draft is not None)
     model.create_profile()
+    # The edit could not be written (failed, offline): quitting asks as before.
+    # Waiting for a write in flight: test_autosave_ui.
+    monkeypatch.setattr(window, "_autosave_must_finish", lambda: False)
     quits = []
     prompts = []
     monkeypatch.setattr(qapp, "quit", lambda: quits.append(True))

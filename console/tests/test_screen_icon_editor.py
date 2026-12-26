@@ -140,7 +140,7 @@ def test_window_isolates_devices_and_retains_local_icon_across_pages(qtbot, cont
     vm.start()
     qtbot.waitUntil(lambda: vm.model.snapshot is not None)
     # A first connection lets the found clip's ending play (about 1.6 s) first.
-    qtbot.waitUntil(lambda: window._connection_transition_model is None, timeout=3500)
+    qtbot.waitUntil(lambda: window._connection_transition_model is None, timeout=4000)  # the connect ending, 0.26 s longer since the lit keys fade (0.3.2)
     snapshot = vm.model.snapshot
     window._navigate("lighting")
     qtbot.waitUntil(

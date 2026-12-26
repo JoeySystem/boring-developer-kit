@@ -3,7 +3,7 @@ import copy
 
 import pytest
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QDialog, QLabel, QPushButton
+from PySide6.QtWidgets import QWidget, QDialog, QLabel, QPushButton
 
 from controller_config.models import AppState, ScreenModel
 from controller_config.protocol.bootstrap import BootstrapError, BootstrapKind
@@ -144,8 +144,13 @@ def test_physical_help_highlights_combination_without_device_commands(panel, mon
     before = len(gateway.commands)
     def inspect(help_dialog):
         # Firmware 11-12 (main 70257d5): one Bluetooth key, K8 while K3 is held; no computer numbers.
-        canvas = help_dialog.findChild(DeviceModelCanvas)
-        assert {k for k,v in canvas.key_visual_states().items() if v['selected']} == {'key.3', 'key.8'}
+        # The pre-rendered small version (real-assembly model): K3 held, K8 tapped, both lit.
+        clip = help_dialog.findChild(QWidget, 'dialogDeviceClip')
+        if clip is not None:
+            assert clip.current == 'ble-help.webp'
+        else:   # no WebP plugin: the live model marks the same two keys
+            canvas = help_dialog.findChild(DeviceModelCanvas)
+            assert {k for k,v in canvas.key_visual_states().items() if v['selected']} == {'key.3', 'key.8'}
         assert not help_dialog.findChildren(QPushButton, 'bleHelpTarget')
         texts = ' '.join(label.text() for label in help_dialog.findChildren(QLabel))
         assert '按住 3 号键，再短按 8 号键' in texts and '2 秒' in texts

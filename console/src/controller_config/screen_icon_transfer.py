@@ -54,6 +54,8 @@ class ScreenIconTransfer(QObject):
         self.metadata: dict[str, Any] | None = None
         self.pixels: bytes | None = None
         self.verified_upload: bytes | None = None
+        # True after 恢复默认 was read back as the default icon: the editor says so (-27-03 第三节第 6 条).
+        self.verified_reset = False
         self.progress = 0
         self.can_cancel = False
         self._device: tuple[str, str] | None = None
@@ -90,6 +92,7 @@ class ScreenIconTransfer(QObject):
             self._upload_id = None
             self.busy = self.can_cancel = False
             self.metadata = self.pixels = self.verified_upload = None
+            self.verified_reset = False
             self.state = "unknown" if device in self._pending else "idle"
             self.status = "写入结果待重新读取确认" if self.state == "unknown" else "尚未读取设备图标"
         cap = snapshot.capabilities.get("screen_icon", {}) if snapshot else {}
@@ -148,6 +151,7 @@ class ScreenIconTransfer(QObject):
     def _start(self, operation: str, candidate: bytes | None, recovering: bool = False) -> None:
         self._operation, self._candidate, self._recovering = operation, candidate, recovering
         self.verified_upload = None
+        self.verified_reset = False
         self._cancel_requested = self._mutation_sent = False
         self._abort_error = None
         self._refresh_error = None
@@ -310,8 +314,9 @@ class ScreenIconTransfer(QObject):
             else:
                 self._finish("设备当前图标与待上传图片不一致；保留本地图片，可重新上传", error=True)
         elif self._operation == "reset":
-            self._finish("已恢复默认图标" if self.metadata["source"] == "default" else "设备仍为自定义图标，未确认恢复默认",
-                         error=self.metadata["source"] != "default")
+            self.verified_reset = self.metadata["source"] == "default"
+            self._finish("已恢复默认图标" if self.verified_reset else "设备仍为自定义图标，未确认恢复默认",
+                         error=not self.verified_reset)
         else:
             self._finish("已读取设备自定义图标" if self.pixels is not None else "设备正在使用默认图标")
 

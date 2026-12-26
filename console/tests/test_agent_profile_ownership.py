@@ -35,13 +35,34 @@ def test_matrix12_presets_put_send_and_newline_on_profile_driven_keys(
     assert mappings["key.8"]["action"] == {
         "type": "key", "usage": 40, "modifiers": []
     }
-    newline_modifier = (
-        (227 if platform == "darwin" else 224)
-        if template == "workbuddy" else 225
-    )
     assert mappings["key.9"]["action"] == {
-        "type": "key", "usage": 40, "modifiers": [newline_modifier]
+        "type": "key", "usage": 40, "modifiers": [225]
     }
+
+
+@pytest.mark.parametrize("hardware_id", sorted(MATRIX12_HARDWARE_IDS))
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+def test_matrix12_workbuddy_preset_follows_workbuddy_default_shortcuts(
+    hardware_id, platform
+):
+    """WorkBuddy 5.11.3 default shortcut table, read on the installed app."""
+    primary = 227 if platform == "darwin" else 224
+    mappings = {
+        item["control_id"]: (item["short_name"], item["action"])
+        for item in agent_profile_mappings(
+            "workbuddy", platform=platform, hardware_id=hardware_id
+        )
+    }
+    key = lambda usage, *mods: {"type": "key", "usage": usage, "modifiers": list(mods)}
+
+    assert mappings["joystick.up"] == ("新建任务", key(17, primary))
+    assert mappings["joystick.down"] == ("搜索", key(14, primary))
+    assert mappings["joystick.left"] == ("上一个任务", key(47, primary))
+    assert mappings["joystick.right"] == ("下一个任务", key(48, primary))
+    assert mappings["joystick.press"] == ("停止", key(41))
+    assert mappings["encoder.press"] == ("WorkBuddy", key(26, 225, 226))
+    # The device keeps at most 12 code points per key name (config-schema.json).
+    assert all(len(name) <= 12 for name, _ in mappings.values())
 
 
 def test_matrix12_remapping_does_not_change_other_hardware_or_later_templates():

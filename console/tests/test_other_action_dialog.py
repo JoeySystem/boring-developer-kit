@@ -133,3 +133,43 @@ def test_sequences_link_closes_the_dialog_and_opens_the_page(session, qtbot):  #
     assert new is not None
     new.click()
     assert dialog.follow_up == "sequences" and dialog.chosen is None
+
+
+@pytest.mark.parametrize("language", ["zh_CN", "en_US", "ja_JP"])
+def test_media_keys_wrap_inside_the_dialog_in_every_language(session, qtbot, language):  # noqa: F811
+    # 英日文复校：一行固定 5 颗时，英文、日文最后一颗伸出框外。
+    window, *_ = session
+    window._language_manager.set_language(language)
+    try:
+        dialog, _ = _dialog(window, "key.12")
+        dialog.show_kind("consumer")
+        qtbot.wait(20)
+        chips = [chip for chip in dialog.findChildren(QPushButton)
+                 if chip.objectName().startswith("otherActionConsumer_") and chip.isVisible()]
+        assert len(chips) == 13
+        holder = chips[0].parentWidget()
+        rows: dict[int, int] = {}
+        for chip in chips:
+            assert chip.geometry().right() <= holder.width() - 1, chip.text()
+            assert chip.mapTo(dialog, chip.rect().topRight()).x() < dialog.width()
+            rows[chip.y()] = rows.get(chip.y(), 0) + 1
+        assert max(rows.values()) <= 5
+        assert len({chip.geometry().intersected(other.geometry()).isEmpty()
+                    for chip in chips for other in chips if chip is not other}) == 1  # no overlaps
+        if language == "zh_CN":
+            assert [rows[y] for y in sorted(rows)] == [5, 5, 3]   # 中文照旧
+        dialog.reject()
+    finally:
+        window._language_manager.set_language("zh_CN")
+
+
+def test_record_chip_explains_it_is_a_remote_key(session, qtbot):  # noqa: F811
+    # 媒体与系统里的“录制”其实是老式遥控器的 Record 键。
+    window, *_ = session
+    dialog, _ = _dialog(window, "key.12")
+    dialog.show_kind("consumer")
+    qtbot.wait(20)
+    chip = dialog.findChild(QPushButton, "otherActionConsumer_178")
+    assert chip is not None and chip.text() == "遥控器录制键"
+    assert "录屏" in chip.toolTip()
+    dialog.reject()

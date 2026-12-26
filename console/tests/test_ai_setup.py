@@ -7,6 +7,7 @@ import pytest
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtWidgets import QCheckBox, QDialog, QMessageBox, QPushButton
 
+from controller_config.views.ui.menu import Menu
 from controller_config.ai_setup import (
     AI_APPLICATIONS, AI_SELECTION_KEY, AI_SETUP_COMPLETED_KEY,
     AI_SETUP_DEFERRED_KEY, VOICE_ACTION,
@@ -63,10 +64,11 @@ def readback(vm, gateway, snapshot, *, fail=False):
 def test_all_profiles_preserve_existing_and_official_controls(contract, platform):
     draft = LocalDraft.from_snapshot(_power_v2_snapshot(contract, read_only=False), contract)
     original = copy.deepcopy(draft.config)
-    keys = [app.key for app in AI_APPLICATIONS]
+    # As many as fit the Console's six screens (CONSOLE_MAX_PROFILES) next to the one there.
+    keys = [app.key for app in AI_APPLICATIONS][:draft.profile_limit - len(draft.profiles)]
     config, entries = prepare_ai_profiles(draft, keys, "codex", "none", {}, platform=platform)
     assert draft.config == original
-    assert len(entries) == len(AI_APPLICATIONS)
+    assert len(entries) == len(keys)
     assert config["profiles"][:len(original["profiles"])] == original["profiles"]
     for p in config["profiles"][len(original["profiles"]):]:
         for m in p["mappings"]:
@@ -394,18 +396,25 @@ def test_hiding_guide_during_write_still_saves_confirmed_preferences(session, tm
     assert dialog._pages.currentIndex() == 3
 
 
-def test_six_choices_fit_real_factory_configuration_without_overwrite(contract):
+def test_choices_fill_the_six_screens_of_a_real_factory_configuration_and_stop_there(contract):
     import json
     from pathlib import Path
+    from controller_config.drafts import CONSOLE_MAX_PROFILES, NO_ROOM_FOR_PROFILE
     snapshot = _power_v2_snapshot(contract, read_only=False)
     factory = json.loads((Path(__file__).resolve().parents[2] / 'firmware/components/config_store/default_config_matrix12_power_v2.json').read_text())
     # The factory Key 8 voice default is a key_gesture (firmware 2c764bc / 91c4ec0);
     # Power V2 firmware lists key_gesture and host_action (config_protocol.c).
     draft = LocalDraft.from_snapshot(replace(snapshot, config_result={**snapshot.config_result, 'config': factory}), contract)
     original = copy.deepcopy(draft.config)
-    config, _ = prepare_ai_profiles(draft, [app.key for app in AI_APPLICATIONS], "codex", "none", {}, platform="darwin")
+    #: the Console keeps to six screens. The two factory ones and four more fit.
+    four = [app.key for app in AI_APPLICATIONS][:CONSOLE_MAX_PROFILES - 2]
+    config, _ = prepare_ai_profiles(draft, four, "codex", "none", {}, platform="darwin")
     assert draft.config == original
-    assert config['profiles'][:2] == factory['profiles']
+    assert config['profiles'][:2] == factory['profiles'] and len(config['profiles']) == CONSOLE_MAX_PROFILES
+    # All six choices would make eight: refused in plain words, nothing half done.
+    with pytest.raises(ValueError, match=NO_ROOM_FOR_PROFILE):
+        prepare_ai_profiles(draft, [app.key for app in AI_APPLICATIONS], "codex", "none", {}, platform="darwin")
+    assert draft.config == original
     draft.config = config
     assert draft.validate(contract) == ()
 
@@ -477,11 +486,11 @@ def test_favorites_menu_opens_from_home_button(session, tmp_path, monkeypatch, q
     opened = []
     import controller_config.views.main_window as main_window_module
 
-    class RecordingMenu(QMenu):   # PySide6 ignores QMenu.exec patched on the class itself
+    class RecordingMenu(Menu):   # PySide6 ignores Menu.exec patched on the class itself
         def exec(self, *_args, **_kwargs):  # noqa: A003 - Qt's name
             opened.append(self)
 
-    monkeypatch.setattr(main_window_module, "QMenu", RecordingMenu)
+    monkeypatch.setattr(main_window_module, "Menu", RecordingMenu)
     stage.overview.new_requested.emit(new)
     assert len(opened) == 1 and opened[0].objectName() == 'modeNewScreenMenu'
     templates = opened[0].findChild(QMenu, 'modeAiTemplateMenu')

@@ -79,12 +79,10 @@ def test_key_recording_visible_on_open_and_after_resize(session, qtbot, monkeypa
     qtbot.wait(150)
     assert _visible_inside(recorder._capture, outer.viewport())
     bar = _stage(window).bar
-    assert _visible_inside(bar.save, outer.viewport())
-    assert bar.save.isEnabled()
+    assert _visible_inside(bar, outer.viewport())
     # Only this key has an edit; nothing is waiting in the draft yet.
     assert bar.state().editing_key is True
-    assert bar.state().count == 0
-    assert not bar.pending.isVisible()
+    assert not vm.draft.is_dirty
     typed = window._current_mapping_card().findChild(ActionEditor).action()
     gateway.disconnected.emit('unplugged')
     # Offline, the edit goes into the local draft MODE_OFFLINE_KEEP_MS after the last
@@ -112,8 +110,7 @@ def test_offline_key_edit_is_kept_without_a_draft_button(session, qtbot):
     gateway.disconnected.emit('unplugged')
     qtbot.waitUntil(lambda: vm.draft.is_dirty, timeout=3000)
     bar = _stage(window).bar
-    assert not bar.save.isVisible()
-    assert bar.state().right == "offline" and "连上以后再保存" in bar.status_text.text()
+    assert bar.state().right == "offline" and "连上以后自动写入" in bar.status_text.text()
 
 
 def test_shortcut_name_is_immediately_available_and_survives_same_device_refresh(session, qtbot):

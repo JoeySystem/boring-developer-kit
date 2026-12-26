@@ -62,7 +62,7 @@ def test_mode_tabs_are_direct_configuration_entries_without_device_writes(sessio
     assert not has_screen(window, "claude_code")  # design decision
     for mode in ("codex", "normal"):
         show_mode(qtbot, window, mode)
-        assert _stage(window).state().word == mode.upper()
+        assert _stage(window).state().word == {"normal": "BORING", "codex": "CODEX"}[mode]
         assert vm.model.snapshot.status["operating_mode"] == "normal"
         assert vm.draft.config == original
     assert not device_writes(gateway)
@@ -81,9 +81,7 @@ def test_normal_and_codex_edits_survive_tabs_and_save_together(session, monkeypa
     assert current_editor(window).action() == normal
     assert vm.draft.profile(0)["codex_voice"] == codex
     assert not device_writes(gateway)
-    save = _stage(window).bar.save
-    assert save.isVisible() and save.isEnabled()
-    qtbot.mouseClick(save, Qt.LeftButton)
+    vm.autosave.flush()   # (2 s after the last edit; no 保存到设备, design decision B)
     candidate = readback(vm, gateway, snapshot)
     profile = next(p for p in candidate["profiles"] if p["id"] == 0)
     assert next(m for m in profile["mappings"] if m["control_id"] == "key.8")["action"] == normal
@@ -102,17 +100,16 @@ def test_failed_combined_write_retains_both_mode_drafts_for_retry(session, monke
     codex = {'type': 'key', 'usage': 104}
     current_editor(window).set_action(codex)
     show_mode(qtbot, window, 'normal')
-    qtbot.mouseClick(_stage(window).bar.save, Qt.LeftButton)
+    vm.autosave.flush()
     gateway.command_failed.emit('VALIDATE_CONFIG', BootstrapError(
         BootstrapKind.READ_FAILED, '设备命令执行失败', 'VALIDATION_FAILED', error_name='VALIDATION_FAILED'))
     assert vm.draft.is_dirty
     for mode, action in (('codex', codex), ('normal', normal)):
         show_mode(qtbot, window, mode)
         assert current_editor(window).action() == action
-    # The bar says "没保存上，可以再试一次"; retrying must be one click on it.
-    save = _stage(window).bar.save
-    assert save.isVisible() and save.isEnabled()
-    qtbot.mouseClick(save, Qt.LeftButton)
+    # The banner says 没保存上; retrying is one click on its 重试.
+    assert window._save_banner.is_shown()
+    window._save_banner.retry_requested.emit()
     assert gateway.commands[-1].name == 'VALIDATE_CONFIG'
     config = gateway.commands[-1].payload['config']
     assert config['profiles'][0]['codex_voice'] == codex
@@ -199,7 +196,7 @@ def test_mode_tabs_and_save_are_visible_in_minimum_window(session, monkeypatch, 
     assert _dots_inside(stage, outer.viewport())
     assert _visible_inside(stage.card(), outer.viewport())
     assert window.grab().save(str(tmp_path / f"mode-{mode}-{language}.png"))
-    assert _visible_inside(stage.bar.save, outer.viewport()), str(tmp_path / f"mode-{mode}-{language}.png")
+    assert _visible_inside(stage.bar, outer.viewport()), str(tmp_path / f"mode-{mode}-{language}.png")
 
 
 @pytest.mark.parametrize('language', ['zh_CN', 'en_US', 'ja_JP'])

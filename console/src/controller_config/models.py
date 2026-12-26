@@ -55,7 +55,7 @@ class DeviceSnapshot:
     port_name: str
     trust: DeviceTrust
     maintenance_reason: str = ""
-    # TimingMark steps of the connection that produced this snapshot (SH-005).
+    # TimingMark steps of the connection that produced this snapshot (support case).
     # Not part of equality: it describes how the snapshot arrived, not the device.
     connect_timing: tuple = field(default=(), compare=False)
 

@@ -7,11 +7,12 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QMessageBox,
+    QCheckBox, QComboBox, QFileDialog, QLabel, QMessageBox,
     QPushButton, QVBoxLayout, QWidget,
 )
 
-from controller_config.views.ui import notice
+from controller_config.views.ui import notice, trailing_buttons
+from controller_config.views.ui.button import Button
 from controller_config.i18n import set_translatable_text, translate_ui_text
 from controller_config.screen_icon import load_icon_image
 from controller_config.views.icon_material_review import IconMaterialReview
@@ -130,10 +131,10 @@ class ScreenGlyphEditor(QWidget):
         self.preview.setWordWrap(True)
         layout.addWidget(self.preview)
         self.filename = label("尚未选择图片", "screenGlyphFilename")
-        self.requirements_toggle = QPushButton(objectName="screenGlyphRequirementsToggle")
+        self.requirements_toggle = Button("", "text", object_name="screenGlyphRequirementsToggle")
         self.requirements_toggle.setCheckable(True)
         set_translatable_text(self.requirements_toggle, "素材要求")
-        layout.addWidget(self.requirements_toggle)
+        layout.addWidget(self.requirements_toggle, alignment=Qt.AlignLeft)  # as wide as its text
         requirements = QWidget(objectName="screenGlyphRequirements")
         requirements_layout = QVBoxLayout(requirements)
         requirements_layout.setContentsMargins(0, 4, 0, 4)
@@ -153,10 +154,10 @@ class ScreenGlyphEditor(QWidget):
         self.requirements_toggle.toggled.connect(requirements.setVisible)
         layout.addWidget(requirements)
         requirements.hide()
-        self.import_button = QPushButton(objectName="screenGlyphImport")
+        self.import_button = Button("", "secondary", object_name="screenGlyphImport")
         set_translatable_text(self.import_button, "导入图片…")
         self.import_button.clicked.connect(self._choose_image)
-        layout.addWidget(self.import_button)
+        layout.addLayout(trailing_buttons(self.import_button))
         self.material_review = IconMaterialReview()
         self.material_review.changed.connect(self._sync_transfer)
         self.material_review.check.accepted.connect(self._accept_checked_image)
@@ -167,22 +168,21 @@ class ScreenGlyphEditor(QWidget):
         set_translatable_text(self.invert, "反色（将黑色图形转为亮色）")
         self.invert.toggled.connect(self._invert)
         layout.addWidget(self.invert)
-        self.discard = QPushButton(objectName="screenGlyphDiscard")
-        self.write_button = QPushButton(objectName="screenGlyphWrite")
-        self.reset_button = QPushButton(objectName="screenGlyphReset")
-        self.refresh_button = QPushButton(objectName="screenGlyphRefresh")
-        for index, (widget, text, action) in enumerate((
+        self.discard = Button("", "text", object_name="screenGlyphDiscard")
+        self.write_button = Button("", "primary", object_name="screenGlyphWrite")
+        self.reset_button = Button("", "secondary", object_name="screenGlyphReset")
+        self.refresh_button = Button("", "secondary", object_name="screenGlyphRefresh")
+        for widget, text, action in (
             (self.discard, "丢弃本地图标", self.discard_candidate),
             (self.refresh_button, "读取设备图标", self.refresh_requested.emit),
             (self.write_button, "写入当前图标", self._confirm_write),
             (self.reset_button, "本项恢复默认", self._confirm_reset),
-        )):
-            if index % 2 == 0:
-                row = QHBoxLayout()
-                layout.addLayout(row)
+        ):
             set_translatable_text(widget, text)
             widget.clicked.connect(action)
-            row.addWidget(widget)
+        # Two rows of buttons as wide as their text, at the right; 写入 last.
+        layout.addLayout(trailing_buttons(self.discard, self.refresh_button))
+        layout.addLayout(trailing_buttons(self.reset_button, self.write_button))
         label("写入或恢复默认只影响当前图标，不改变其他图标、按键映射或提示词。", "screenGlyphScope")
         self.status = label("请连接支持单项图标自定义的设备。", "screenGlyphStatus")
         label("本地图标只在本次运行中保留，不包含在配置方案或配置导出中。")

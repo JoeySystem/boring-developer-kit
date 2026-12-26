@@ -177,6 +177,12 @@ def test_public_build_does_not_subscribe_to_official_updates():
     assert not list(source.glob('chromium_*.py'))
     assert 'DoubaoWork' not in (source / 'doubao_adapter.py').read_text().split('"""')[2]
     assert not (ROOT / 'console/delivery').exists()
+    # WorkBuddy link: only the community stub, which reads nothing of WorkBuddy's.
+    workbuddy = (source / 'workbuddy_adapter.py').read_text()
+    assert 'sqlite' not in workbuddy and 'workbuddy.db' not in workbuddy
+    # The bundled UI font (its own licence) is not part of the community kit.
+    assert not (assets / 'fonts').exists()
+    assert not (ROOT / 'console/tools/windows_update_e2e').exists()
     assert not any(assets.glob('boring-console-icon.*'))
     assert not (assets / 'boring-mist-wireframe.png').exists()
     assert not (assets / 'mist-screen-source-preview.gif').exists()

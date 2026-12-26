@@ -10,7 +10,12 @@ PYTHON="$PROJECT_DIR/.venv/bin/python"
 BUILD_ORIGIN=custom
 APP_NAME="BORING Console Community"
 BUNDLE_ID="com.boring.console.community"
-ARTIFACT_BASENAME="BORING-Console-Community-macOS-unsigned"
+PRODUCT_BASENAME="BORING-Console-Community"
+# Only a Developer ID build drops the -unsigned marker; ad-hoc builds keep it.
+case "${BORING_MACOS_SIGN_IDENTITY:-}" in
+  ''|-) ARTIFACT_BASENAME="$PRODUCT_BASENAME-macOS-unsigned" ;;
+  *) ARTIFACT_BASENAME="$PRODUCT_BASENAME-macOS" ;;
+esac
 # Internal development package (not for release): BORING_CONSOLE_DEV_BUILD
 # names what is under test. It gets its own app name and bundle
 # id, an unmistakable version label and no in-app updates. Unset: unchanged.
@@ -28,7 +33,7 @@ if [ -n "$DEV_LABEL" ]; then
   DEV_DATE=${BORING_CONSOLE_DEV_DATE:-$(TZ=Asia/Taipei date +%Y%m%d)}
   APP_NAME="$APP_NAME Dev"
   BUNDLE_ID="$BUNDLE_ID.dev"
-  ARTIFACT_BASENAME=$(printf '%s' "$ARTIFACT_BASENAME" | sed 's/-macOS-unsigned$//')"-Dev-macOS-$DEV_DATE"
+  ARTIFACT_BASENAME="$PRODUCT_BASENAME-Dev-macOS-$DEV_DATE"
   BUILD_DIR="$BUILD_DIR-dev"
   DIST_DIR="$DIST_DIR-dev"
 fi
@@ -57,6 +62,9 @@ if ! "$PYTHON" -c 'from importlib.metadata import version; assert version("Nuitk
   echo "Install Nuitka 4.2.1 in .venv before building" >&2
   exit 2
 fi
+# A console-v tag on this commit must name the version in the code (design decision);
+# untagged test builds pass. Checked before the previous build is removed.
+"$PYTHON" "$PROJECT_DIR/tools/check_release_tag.py" --project "$PROJECT_DIR"
 case "$BUILD_DIR" in
   "$PROJECT_DIR"/build/macos/custom|"$PROJECT_DIR"/build/macos/custom-dev) ;;
   *) echo "Unexpected build directory: $BUILD_DIR" >&2; exit 2 ;;
@@ -231,6 +239,13 @@ hdiutil create \
   -srcfolder "$APP_TARGET" \
   -ov -format UDZO \
   "$STAGE_DIST/$ARTIFACT_BASENAME.dmg"
+if [ -n "${BORING_MACOS_SIGN_IDENTITY:-}" ]; then
+  # Sign the disk image itself before notarising it, so Gatekeeper can check
+  # the download and the stapled ticket has a signed image to attach to.
+  /usr/bin/codesign --force --timestamp -s "$BORING_MACOS_SIGN_IDENTITY" \
+    "$STAGE_DIST/$ARTIFACT_BASENAME.dmg"
+  /usr/bin/codesign --verify --strict "$STAGE_DIST/$ARTIFACT_BASENAME.dmg"
+fi
 
 if [ -n "${BORING_NOTARY_PROFILE:-}" ]; then
   xcrun notarytool submit "$STAGE_DIST/$ARTIFACT_BASENAME.dmg"     --keychain-profile "$BORING_NOTARY_PROFILE" --wait

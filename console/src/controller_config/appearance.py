@@ -16,9 +16,9 @@ V4_TOKENS = {
     "baseDark": tokens.SURFACE_BASE, "information": tokens.TEXT_PRIMARY, "muted": tokens.TEXT_SECONDARY,
     "faint": tokens.TEXT_TERTIARY, "control": tokens.ACCENT, "signal": tokens.SIGNAL,
     "agent": tokens.AGENT, "ok": tokens.STATUS_OK, "surface1": tokens.SURFACE_1,
-    "surface2": tokens.SURFACE_2, "surface3": tokens.SURFACE_3, "focus": tokens.SURFACE_FOCUS,
+    "surface2": tokens.SURFACE_2, "surface3": tokens.SURFACE_3, "card": tokens.SURFACE_CARD,
 }
-V4_RADIUS = tokens.RADIUS_CARD
+V4_RADIUS = tokens.RADIUS_CARD  # a card's corners; the window's are tokens.RADIUS_WINDOW
 # Centre of the macOS close button, in points from the window's top-left corner.
 NATIVE_WINDOW_CONTROLS_CENTER = (23.0, 21.0)
 
@@ -66,20 +66,14 @@ QMenu::separator {
 
 V4_STYLE = stylesheet("""
 QWidget { font-family: ${FONT_FAMILY}; color: ${TEXT_PRIMARY}; font-size: ${FONT_BODY}px; }
-QFrame#consoleFrame { background: ${SURFACE_BASE}; border: none; border-radius: ${RADIUS_CARD}px; }
+QFrame#consoleFrame { background: ${SURFACE_BASE}; border: none; border-radius: ${RADIUS_WINDOW}px; }
 QFrame#consoleFrame[nativeGlass="true"] { background: transparent; }
 QFrame#consoleFrame[squareCorners="true"] { border-radius: 0px; }
-QFrame#card, QFrame#settingsRow, QFrame#deviceContextCard,
-QFrame#selectionInspectorCard, QFrame#mappingEditorCard,
-QFrame#syncSummaryCard {
-    background: ${SURFACE_BASE}; border: 1px solid ${BORDER_SUBTLE}; border-radius: ${RADIUS_CARD}px;
+QFrame#card, QFrame#mappingEditorCard {
+    background: ${SURFACE_CARD}; border: 1px solid ${BORDER_SUBTLE}; border-radius: ${RADIUS_CARD}px;
 }
-QFrame[v4Role="focus"] { background: ${SURFACE_FOCUS}; border: none; }
-QFrame[v4Role="widget"] { background: ${SURFACE_WIDGET}; }
-QFrame[cardRole="primary"], QFrame[cardRole="secondary"] { background: ${SURFACE_BASE}; border: 1px solid ${BORDER_SUBTLE}; border-radius: ${RADIUS_CARD}px; }
-QFrame[cardRole="focus"] { background: ${SURFACE_FOCUS}; border: none; border-radius: ${RADIUS_CARD}px; }
-QFrame[cardRole="widget"] { background: ${SURFACE_WIDGET}; border: 1px solid ${BORDER_SUBTLE}; border-radius: ${RADIUS_CARD}px; }
-QFrame#deviceWorkspace, QFrame#deviceStage { background: transparent; border: none; }
+/* One look for every card role: the card background and the thin outline. */
+QFrame[cardRole] { background: ${SURFACE_CARD}; border: 1px solid ${BORDER_SUBTLE}; border-radius: ${RADIUS_CARD}px; }
 QFrame#navigationSeparator { background: ${DIVIDER}; border: none; }
 QPushButton#navIconButton { min-width: 42px; max-width: 1000px; min-height: 40px; max-height: 40px; padding: 0 10px; border: none; }
 /* Physical sizes belong to the device layout; selection repolish must not reset them. */
@@ -89,32 +83,23 @@ QPushButton#encoderControl { padding: 0; border: none; border-radius: 64px; }
 QPushButton#joystickControl { padding: 0; border: none; border-radius: 26px; }
 QPushButton#secondaryControl:hover, QPushButton#encoderControl:hover, QPushButton#joystickControl:hover,
 QPushButton#secondaryControl[selected="true"], QPushButton#encoderControl[selected="true"], QPushButton#joystickControl[selected="true"] { border-color: ${ACCENT}; }
-QLabel#syncChangeCount { font-size: ${FONT_EMPHASIS}px; }
-QLabel#syncChangeCount[dirty="true"] { color: ${SIGNAL}; }
 QLabel#pageTitle { font-family: ${FONT_FAMILY}; font-size: ${FONT_PAGE_TITLE}px; font-weight: 600; color: ${TEXT_PRIMARY}; }
-QLabel#muted, QLabel#devicePanelSubtitle { color: ${TEXT_SECONDARY}; }
-QLabel#devicePanelKey, QLabel#eyebrow { color: ${TEXT_TERTIARY}; }
-QLabel#devicePanelValue[state="ready"], QLabel#devicePanelLive { color: ${STATUS_OK}; }
-QPushButton#promptDirectionCard { min-width: 0; min-height: 38px; padding: 6px 10px; border: none; border-radius: 10px; background: transparent; text-align: left; }
-QPushButton#promptPreviewDirection { min-width: 0; min-height: 0; padding: 0; border: none; border-radius: 16px; background: ${SURFACE_PROMPT_DIRECTION}; color: ${TEXT_PRIMARY}; }
-QPushButton#promptPreviewDirection[selected="true"] { background: ${TEXT_PRIMARY}; color: ${SURFACE_WIDGET}; font-weight: 700; }
-QPushButton#promptPreviewDirection:focus { border: 1px solid ${TEXT_PRIMARY}; }
-QPlainTextEdit#promptBodyEditor { background: ${SURFACE_PROMPT_EDITOR}; border: none; border-radius: 22px; padding: 14px; }
-QPlainTextEdit#promptEventLog { background: ${SURFACE_EVENT_LOG}; border: none; border-radius: 18px; padding: 12px; }
-QLabel#promptSlotTitle { background: ${SURFACE_2}; border: none; border-radius: 10px; padding: 8px 12px; }
-QPushButton#promptDirectionCard:hover { background: ${SURFACE_3}; border: 1px solid transparent; }
-QPushButton#promptDirectionCard[selected="true"] { background: ${SURFACE_3}; border: 1px solid transparent; font-weight: 600; }
-QPushButton#promptDirectionCard[selected="true"]:focus { border-color: ${TEXT_PRIMARY}; }
-QLabel#profilePendingState, QLabel#statusError { color: ${SIGNAL}; }
+QLabel#muted { color: ${TEXT_SECONDARY}; }
+QLabel#eyebrow { color: ${TEXT_TERTIARY}; }
+QPlainTextEdit#promptBodyEditor { background: ${SURFACE_PROMPT_EDITOR}; border: none; border-radius: ${RADIUS_BLOCK}px; padding: 14px; }
+QLabel#statusError { color: ${SIGNAL}; }
 QPushButton { background: ${SURFACE_2}; color: ${TEXT_PRIMARY}; border: 1px solid ${BORDER_CONTROL}; border-radius: ${RADIUS_CONTROL}px; min-height: 24px; padding: 7px 16px; }
 QPushButton:hover { background: ${SURFACE_3}; border-color: ${BORDER_CONTROL_HOVER}; }
-QPushButton:focus { border: 1px solid ${TEXT_PRIMARY}; }
+QPushButton:focus { border: 1px solid ${ACCENT_FOCUS}; }  /* design decision: one orange ring, Tab or click */
+/* Fusion adds its own square focus frame after a Tab (0.3.2 第二轮 第 2 件: a blue-grey square
+   inside the orange ring, its corners outside it). The orange ring is the only one. */
+QPushButton, QPushButton:focus { outline: none; }
 QPushButton:disabled { background: ${SURFACE_1}; color: ${TEXT_TERTIARY}; border-color: transparent; }
 QPushButton#primary, QPushButton[buttonRole="primary"] { background: ${ACCENT}; color: ${WHITE}; border: 1px solid ${BORDER_ON_ACCENT}; border-radius: ${RADIUS_CONTROL}px; font-weight: 600; }
 QPushButton#primary:hover, QPushButton[buttonRole="primary"]:hover { background: ${ACCENT_HOVER}; }
 QPushButton#primary:disabled, QPushButton[buttonRole="primary"]:disabled { background: ${SURFACE_ACCENT_DISABLED}; color: ${TEXT_SECONDARY}; border-color: transparent; }
 QPushButton#secondary, QPushButton[buttonRole="secondary"] { background: transparent; color: ${TEXT_PRIMARY}; border: 1px solid ${BORDER_STRONG}; border-radius: ${RADIUS_CONTROL}px; }
-QPushButton#secondary:hover, QPushButton[buttonRole="secondary"]:hover, QPushButton#profilePill:hover { border-color: ${BORDER_STRONG}; }
+QPushButton#secondary:hover, QPushButton[buttonRole="secondary"]:hover { border-color: ${BORDER_STRONG}; }
 QPushButton[buttonRole="ghost"] { background: transparent; color: ${TEXT_SECONDARY}; border: none; border-radius: ${RADIUS_CONTROL}px; }
 QPushButton#shortcutRecordButton, QPushButton#shortcutRecordButton[recording="true"] { background: ${TEXT_PRIMARY}; color: ${SURFACE_BASE}; border: none; border-radius: 14px; min-height: 28px; padding: 0 13px; }
 QPushButton#shortcutRecordButton:hover { background: ${WHITE}; }
@@ -138,28 +123,24 @@ QComboBox QAbstractItemView {
 QComboBox QAbstractItemView::item { min-height: 34px; padding: 0 12px; border-radius: 9px; }
 QComboBox QAbstractItemView::item:selected { background: ${SURFACE_SELECTED}; color: ${ACCENT}; }
 QComboBox QAbstractItemView::item:disabled { color: ${TEXT_TERTIARY}; }
-QTextEdit, QPlainTextEdit, QListWidget { background: ${SURFACE_1}; color: ${TEXT_PRIMARY}; border: 1px solid ${BORDER_CONTROL}; border-radius: ${RADIUS_CARD}px; padding: 12px 14px; selection-background-color: ${ACCENT}; }
+QTextEdit, QPlainTextEdit, QListWidget { background: ${SURFACE_1}; color: ${TEXT_PRIMARY}; border: 1px solid ${BORDER_CONTROL}; border-radius: ${RADIUS_BLOCK}px; padding: 12px 14px; selection-background-color: ${ACCENT}; }
 QFrame#shortcutRecorder { background: ${SURFACE_2}; border: 1px solid ${BORDER_CONTROL}; border-radius: ${RADIUS_CONTROL}px; }
-QFrame#deviceContextCard QPushButton#profilePill { background: ${SURFACE_2}; color: ${TEXT_PRIMARY}; min-height: 38px; padding: 0 16px; border: 1px solid ${BORDER_CONTROL}; border-radius: ${RADIUS_CONTROL}px; }
-QFrame#deviceContextCard QPushButton#saveProfileAsButton { background: transparent; color: ${TEXT_SECONDARY}; border: none; }
 QDialog#bleSlotsDialog { background: transparent; border: none; }
-QFrame#bleComputerRow { background: ${SURFACE_2}; border: none; border-radius: 18px; }
+QFrame#bleComputerRow { background: ${SURFACE_2}; border: none; border-radius: ${RADIUS_BLOCK}px; }
 QLabel#bleComputerName { color: ${TEXT_PRIMARY}; font-size: ${FONT_ROW_TITLE}px; font-weight: 600; }
 QLabel#bleComputerStatus { color: ${TEXT_SECONDARY_ALT}; font-size: ${FONT_CAPTION}px; }
 QPushButton#bleComputerAction, QPushButton#bleComputerMore { min-height: 34px; padding: 0 12px; border-radius: 18px; }
 QPushButton#bleComputerMore, QPushButton#bleConnectionHelp { background: transparent; border-color: transparent; color: ${TEXT_SECONDARY_ALT}; }
-QPushButton#bleComputerMore:focus, QPushButton#bleConnectionHelp:focus { border-color: ${ACCENT}; }
-QLabel#bleConnectionMessage { background: ${SURFACE_2}; border-radius: 16px; padding: 12px; color: ${TEXT_PRIMARY}; }
-QPushButton#bleHelpTarget:checked { background: ${TEXT_PRIMARY}; color: ${SURFACE_BASE}; }
+QPushButton#bleComputerMore:focus, QPushButton#bleConnectionHelp:focus { border-color: ${ACCENT_FOCUS}; }
+QLabel#bleConnectionMessage { background: ${SURFACE_2}; border-radius: ${RADIUS_BLOCK}px; padding: 12px; color: ${TEXT_PRIMARY}; }
 QSlider::groove:horizontal { height: 6px; background: ${SURFACE_3}; border: none; border-radius: 3px; }
 QSlider::sub-page:horizontal { background: ${TEXT_PRIMARY}; border-radius: 3px; }
 QSlider::handle:horizontal { background: ${TEXT_PRIMARY}; border: none; width: 18px; margin: -6px 0; border-radius: 9px; }
 QLabel#displayBrightnessValue { background: transparent; color: ${TEXT_PRIMARY}; border: none; min-width: 38px; padding: 0px; font-size: ${FONT_BODY}px; font-weight: 500; }
-QLabel#displayModuleTitle { color: ${TEXT_PRIMARY}; font-size: ${FONT_MODULE_TITLE}px; font-weight: 700; }
 QScrollBar:vertical, QScrollArea#mappingEditorBody QScrollBar:vertical { background: transparent; width: 8px; }
 QScrollBar::handle:vertical, QScrollArea#mappingEditorBody QScrollBar::handle:vertical { background: ${SCROLLBAR_HANDLE}; border-radius: 4px; }
 QToolTip { background: ${SURFACE_BASE}; color: ${TEXT_PRIMARY}; border: 1px solid ${BORDER_CONTROL}; border-radius: 12px; padding: 6px 10px; }
-QInputDialog, QMessageBox { background: ${SURFACE_BASE}; color: ${TEXT_PRIMARY}; }
+QInputDialog, QMessageBox { background: ${DIALOG_SURFACE}; color: ${TEXT_PRIMARY}; }
 """).replace("@ASSETS@", str(files("controller_config.assets")).replace("\\", "/")) + MACOS_GLASS_MENU_STYLE + TOGGLE_STYLE
 
 
@@ -171,6 +152,73 @@ def uses_native_window_controls() -> bool:
         and isinstance(application, QApplication)
         and application.platformName() == "cocoa"
     )
+
+
+def uses_system_window_frame() -> bool:
+    """Windows keeps its own title bar and frame.
+
+    Minimize, maximize/restore and close then sit top-right and look and
+    behave the Windows way (red close on hover, Snap, Win+arrow keys,
+    double-click to maximize), and the corners are the system's: rounded on
+    Windows 11, square on Windows 10. 0.3.0 drew macOS dots on a frameless
+    window here instead, whose children squared off its lower corners.
+    """
+    return sys.platform == "win32"
+
+
+# DwmSetWindowAttribute ids (dwmapi.h).
+_DWMWA_USE_IMMERSIVE_DARK_MODE = 20              # Windows 10 20H1 and later
+_DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19  # Windows 10 1809 to 1909
+_DWMWA_CAPTION_COLOR = 35                        # Windows 11 only
+
+
+def _colorref(colour: str) -> int:
+    red, green, blue = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+    return red | green << 8 | blue << 16
+
+
+def windows_title_bar_attributes() -> tuple[tuple[tuple[int, ...], int], ...]:
+    """What the Windows title bar is asked for: (attribute ids to try in turn, value).
+
+    The console is dark, so the system bar is too, even under a light
+    Windows theme; on Windows 11 it also takes the console's base colour.
+    The buttons, their hover states and the caption text stay the system's.
+    """
+    return (
+        ((_DWMWA_USE_IMMERSIVE_DARK_MODE, _DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1), 1),
+        ((_DWMWA_CAPTION_COLOR,), _colorref(tokens.SURFACE_BASE)),
+    )
+
+
+def style_windows_title_bar(widget: QWidget) -> bool:
+    """Apply windows_title_bar_attributes(); True when any of them took.
+
+    Best effort: an older Windows simply keeps its default bar. Qt recreates
+    the native window after a close, so call this on every show.
+    """
+    application = QApplication.instance()
+    if (
+        not uses_system_window_frame()
+        or not isinstance(application, QApplication)
+        or application.platformName() != "windows"
+        or widget.windowHandle() is None
+    ):
+        return False
+    try:
+        import ctypes
+
+        set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+        hwnd = ctypes.c_void_p(int(widget.winId()))
+        applied = False
+        for attributes, value in windows_title_bar_attributes():
+            data = ctypes.c_int(value)  # BOOL and COLORREF are both 4 bytes
+            for attribute in attributes:
+                if set_attribute(hwnd, attribute, ctypes.byref(data), ctypes.sizeof(data)) == 0:
+                    applied = True
+                    break
+        return applied
+    except (AttributeError, ImportError, OSError, TypeError, ValueError):
+        return False
 
 
 def enable_native_window_controls(widget: QWidget) -> bool:

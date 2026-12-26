@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import re
 import uuid
 import pytest
+from controller_config.views.ui.menu import Menu
 from controller_config.views.prompt_library_editor import PromptLibraryEditor
 from controller_config.views.ui import DotRow, ProgressRingRow
 from controller_config.views.ui.direction_cross import direction_of
@@ -15,7 +16,7 @@ from controller_config.style.sheets import application_stylesheet
 from controller_config.models import AppState
 from controller_config.official_controls import MATRIX12_AGENT_STATUS_KEYS
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSettings, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QCloseEvent, QImage, QPainter, QPalette, QRegion
 from PySide6.QtWidgets import (
     QApplication,
@@ -147,12 +148,12 @@ def _record_menu(monkeypatch, open_menu):
     """Run open_menu and return the one QMenu it opens (not run modally)."""
     opened = []
 
-    class RecordingMenu(QMenu):   # PySide6 ignores QMenu.exec patched on the class itself
+    class RecordingMenu(Menu):   # PySide6 ignores Menu.exec patched on the class itself
         def exec(self, *_args, **_kwargs):  # noqa: A003 - Qt's name
             opened.append(self)
 
     with monkeypatch.context() as scope:
-        scope.setattr(main_window_module, "QMenu", RecordingMenu)
+        scope.setattr(main_window_module, "Menu", RecordingMenu)
         open_menu()
     assert len(opened) == 1
     return opened[0]
@@ -215,14 +216,12 @@ def test_demo_haptic_apply_is_not_blocked_by_unimplemented_icon_read(qtbot, cont
     editor = window.findChild(PreferencesEditor)
     enabled = editor._haptic_enabled.isChecked()
     editor._haptic_enabled.setChecked(not enabled)
-    window.findChild(QPushButton, "savePreferencesToDevice").click()
-    qtbot.waitUntil(
-        lambda: vm.write_transaction.state is ConfigTransactionState.ACTIVE,
-        timeout=5000,
-    )
+    assert window.findChild(QPushButton, "savePreferencesToDevice") is None   # no 保存到设备
+    # Written by itself 2 s after the change.
+    qtbot.waitUntil(lambda: vm.autosave.status.state.value == "written", timeout=8000)
+    assert vm.write_transaction.state is ConfigTransactionState.ACTIVE
     assert window.findChild(QPushButton, "confirmConfigurationWrite") is None
     assert vm.model.snapshot.config_result["config"]["haptic"]["enabled"] is not enabled
-    assert window.findChild(QPushButton, "savePreferencesToDevice") is None  # saved: no button
     vm.shutdown()
 
 
@@ -561,8 +560,7 @@ def test_shared_status_labels_use_text_without_colored_blocks() -> None:
         "statusReady",
         "statusWarn",
         "statusError",
-        "promptHelperOnlineState",
-    ):
+    ):  # promptHelperOnlineState went with its dead rule: no widget has that name
         rules = re.findall(
             rf"QLabel#{selector}[^{{}}]*\{{([^{{}}]*)\}}",
             APP_STYLE,
@@ -603,10 +601,12 @@ def test_title_strip_double_click_follows_the_macos_setting(
 def test_drawn_window_controls_stay_where_the_system_has_none(
     qtbot, contract, monkeypatch
 ) -> None:
-    # Windows and other platforms keep the frameless window with drawn controls.
+    # Platforms with neither the macOS buttons nor the Windows frame (Linux)
+    # keep the frameless window with drawn controls.
     monkeypatch.setattr(
         main_window_module, "enable_native_window_controls", lambda window: False
     )
+    monkeypatch.setattr(main_window_module, "uses_system_window_frame", lambda: False)
     window = MainWindow(MainViewModel(DemoGateway(contract, "ready"), contract))
     qtbot.addWidget(window)
 
@@ -615,6 +615,101 @@ def test_drawn_window_controls_stay_where_the_system_has_none(
         button.property("windowRole")
         for button in window.findChildren(QPushButton, "windowControl")
     } == {"close", "minimize", "zoom"}
+
+
+def _windows_frame_window(qtbot, contract, monkeypatch):
+    """The console as it is built on Windows, on any test machine."""
+    monkeypatch.setattr(
+        main_window_module, "enable_native_window_controls", lambda window: False
+    )
+    monkeypatch.setattr(main_window_module, "uses_system_window_frame", lambda: True)
+    window = MainWindow(MainViewModel(DemoGateway(contract, "ready"), contract))
+    qtbot.addWidget(window)
+    return window
+
+
+def test_windows_keeps_its_own_title_bar_buttons_and_corners(
+    qtbot, contract, monkeypatch
+) -> None:
+    # 0.3.0: Windows drew the macOS red/yellow/green dots, top-left, on a
+    # frameless window. design decision: the Windows title bar instead, with its
+    # minimize, maximize/restore and close top-right.
+    window = _windows_frame_window(qtbot, contract, monkeypatch)
+    flags = window.windowFlags()
+    assert not flags & Qt.WindowType.FramelessWindowHint
+    assert not flags & Qt.WindowType.ExpandedClientAreaHint
+    assert not flags & Qt.WindowType.NoTitleBarBackgroundHint
+    # Nothing narrows the system's own set of title-bar buttons.
+    assert not flags & Qt.WindowType.CustomizeWindowHint
+    assert window.findChildren(QPushButton, "windowControl") == []
+    chrome = window.findChild(QWidget, "windowChrome")
+    assert chrome.height() == chrome.SYSTEM_FRAME_HEIGHT
+    # A framed Windows window is not per-pixel translucent.
+    assert not window.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+
+    # square client corners from the first frame and after showing; the
+    # system rounds the window on Windows 11 and keeps it square on Windows 10.
+    root = window.findChild(QWidget, "root")
+    console = window.findChild(QWidget, "consoleFrame")
+    assert root._corner_radius == 0.0 and console.property("squareCorners") is True
+    window.show()
+    qtbot.waitExposed(window)
+    qtbot.wait(50)
+    assert root._corner_radius == 0.0 and console.property("squareCorners") is True
+    # The system frame resizes the window; the content edges stay plain content.
+    assert root._resize_edges(QPointF(1, 1)) == Qt.Edge(0)
+    assert root._resize_edges(QPointF(root.width() - 1, root.height() - 1)) == Qt.Edge(0)
+
+
+def test_window_menu_bar_only_lives_in_the_system_menu_bar(qtbot, contract, monkeypatch) -> None:
+    # (0.3.0 on Windows): the "设置" menu bar floated above the window.
+    window = _windows_frame_window(qtbot, contract, monkeypatch)
+    window.show()
+    qtbot.waitExposed(window)
+    menu_bar = window.menuBar()
+    if menu_bar.isNativeMenuBar():
+        pytest.skip("macOS puts the menu in the system menu bar")
+    assert not menu_bar.isVisible()
+    assert window.centralWidget().geometry().top() == 0
+    # Quit keeps its shortcut, and the menus still exist for the language logic.
+    quit_action = window.findChild(QAction, "quitApplicationAction")
+    assert quit_action in window.actions()
+    assert window.findChild(QMenu, "settingsMenu") is not None
+
+
+def test_windows_strip_still_moves_and_maximizes_the_window(
+    qtbot, contract, monkeypatch
+) -> None:
+    window = _windows_frame_window(qtbot, contract, monkeypatch)
+    chrome = window.findChild(QWidget, "windowChrome")
+    calls = []
+    monkeypatch.setattr(window, "showMaximized", lambda: calls.append("maximize"))
+    qtbot.mouseDClick(chrome, Qt.MouseButton.LeftButton)
+    assert calls == ["maximize"]
+
+
+def test_windows_dialog_scrim_covers_the_square_corners(qtbot, contract, monkeypatch) -> None:
+    from controller_config.views.ui.dialog import _Scrim
+
+    window = _windows_frame_window(qtbot, contract, monkeypatch)
+    window.show()
+    qtbot.waitExposed(window)
+    scrim = _Scrim(window)
+    scrim.show()
+    image = scrim.grab().toImage()
+    assert image.pixelColor(0, 0).alpha() > 0
+    assert image.pixelColor(image.width() - 1, image.height() - 1).alpha() > 0
+
+
+def test_macos_and_linux_keep_their_rounded_corners_and_edge_resize(
+    qtbot, contract
+) -> None:
+    window = MainWindow(MainViewModel(DemoGateway(contract, "ready"), contract))
+    qtbot.addWidget(window)
+    assert not window._system_window_frame
+    root = window.findChild(QWidget, "root")
+    assert root._corner_radius == 25.0
+    assert root._resize_edges(QPointF(1, 1)) == Qt.Edge.TopEdge | Qt.Edge.LeftEdge
 
 
 def test_full_screen_window_drops_its_rounded_corners(qtbot, contract, monkeypatch) -> None:
@@ -1141,7 +1236,8 @@ def test_codex_overview_uses_reference_deck_and_product_palette(qtbot, contract)
     assert "#c9ff43" not in APP_STYLE.lower()
     assert "#e85b42" in APP_STYLE.lower()
     assert "#dfeaf5" in APP_STYLE.lower()
-    assert "#ff6a00" in APP_STYLE.lower()
+    # The product orange in the old layers is the focus ring's (design decision: one ring, ACCENT_FOCUS).
+    assert tokens.ACCENT_FOCUS.lower() in APP_STYLE.lower()
 
 
 def test_activation_failure_takes_priority_over_pending(qtbot, contract) -> None:
@@ -1169,7 +1265,7 @@ def test_window_replaces_scanning_content_when_no_device(qtbot, contract) -> Non
             "尚未连接 BORING 设备" in label.text() and label.isVisible()
             for label in window.findChildren(QLabel)
         ),
-        timeout=1000,
+        timeout=3000,   # opening with no device: the search plays one round first (M-01)
     )
     visible_text = [label.text() for label in window.findChildren(QLabel) if label.isVisible()]
     assert any("尚未连接 BORING 设备" in text for text in visible_text)
@@ -1306,10 +1402,9 @@ def test_overview_control_opens_editor_and_creates_dirty_local_draft(qtbot, cont
 
     assert view_model.draft is not None and view_model.draft.is_dirty
     assert view_model.draft.mapping(0, "key.8")["action"] == {"type": "none"}
-    # The bar says how many changes are not on the device yet and offers to save them.
+    # The bar says it is written by itself; nothing to press.
     qtbot.waitUntil(lambda: _mode_stage(window).bar.state().right == "pending", timeout=1000)
-    bar = _mode_stage(window).bar
-    assert bar.state().count >= 1 and bar.pending.isVisible() and bar.save.isVisible()
+    assert _mode_stage(window).bar.status_text.text() == "改完会自动写入设备"
     view_model.discard_draft()
 
 
@@ -1471,8 +1566,6 @@ def test_overview_records_shortcut_and_applies_verified_device_write(
     view_model = MainViewModel(gateway, contract)
     window = MainWindow(view_model)
     def cleanup(_window) -> None:
-        if view_model.write_transaction.state is ConfigTransactionState.AWAITING_CONFIRMATION:
-            view_model.cancel_device_write_confirmation()
         if view_model.draft is not None and view_model.draft.is_dirty:
             view_model.discard_draft()
         window._selected_control_id = None
@@ -1731,8 +1824,10 @@ def test_windows_profile_menu_only_lists_windows_schemes(
 
     overview = _open_overview(window, qtbot)
     keys = [card.screen.key for card in overview.cards if card.screen is not None]
-    assert ("normal", draft.profiles[0]["id"]) not in keys
-    assert ("normal", windows_profile_id) in keys
+    # One 默认方案: the device is using the macOS factory set, so that is the
+    # one shown (and the one Console offers to switch from); the Windows one waits in ···.
+    assert ("normal", draft.profiles[0]["id"]) in keys
+    assert ("normal", windows_profile_id) not in keys
     menu = _open_new_screen_menu(window, qtbot, monkeypatch)
     template = menu.findChild(QAction, "agentProfileTemplateAction_workbuddy")
     assert template is not None
@@ -2672,7 +2767,6 @@ def test_preferences_navigation_enables_after_device_read(qtbot, contract) -> No
     view_model = MainViewModel(gateway, contract)
     window = MainWindow(view_model)
     def discard_test_edits(_window):
-        view_model.cancel_device_write_confirmation()
         view_model.navigate("overview")
         view_model.screen_icon.attach(None)
         view_model.screen_glyphs.attach(None)
@@ -2710,14 +2804,12 @@ def test_preferences_navigation_enables_after_device_read(qtbot, contract) -> No
         view_model.draft.config["lighting"]["under_key"][2]
     )
     function_key._set_rgb((255, 0, 0), emit=True)
-    save_to_device = window.findChild(QPushButton, "savePreferencesToDevice")
-    assert window.findChild(QPushButton, "savePreferencesDraft") is None  # connected: save to the device
-    assert save_to_device is not None and save_to_device.text() == "保存到设备"
-    qtbot.waitUntil(save_to_device.isVisible, timeout=1000)
+    assert window.findChild(QPushButton, "savePreferencesToDevice") is None   # no 保存到设备
+    assert view_model.autosave.status.state.value == "pending"
     # This demo test covers configuration writes, not the separate icon readers.
     view_model.screen_icon.attach(None)
     view_model.screen_glyphs.attach(None)
-    qtbot.mouseClick(save_to_device, Qt.LeftButton)
+    view_model.autosave.flush()   # (2 s after the last change)
     qtbot.waitUntil(
         lambda: view_model.write_transaction.state is ConfigTransactionState.ACTIVE,
         timeout=5000,
@@ -2756,11 +2848,7 @@ def test_preferences_navigation_enables_after_device_read(qtbot, contract) -> No
         ),
         emit=True,
     )
-    refreshed_save_to_device = window.findChild(
-        QPushButton, "savePreferencesToDevice"
-    )
-    assert refreshed_save_to_device is not None
-    assert refreshed_save_to_device.isEnabled()
+    assert view_model.autosave.status.state.value == "pending"   # the next copy waits its 2 s
     assert not any(
         button.text().startswith("状态灯 ")
         for button in window.findChildren(QPushButton)
@@ -2932,11 +3020,10 @@ def test_lighting_preview_async_status_stays_in_english(
     level_value = window.findChild(QLabel, "lightingLevelValue")
     assert toggle is not None
     assert level_value is not None and level_value.text() == "Custom"
-    assert window.findChild(QPushButton, "savePreferencesToDevice") is None  # nothing to save yet
     screen = window.findChild(QSlider, "displayBrightness")
     screen.setValue(screen.value() + 1)
-    save_to_device = window.findChild(QPushButton, "savePreferencesToDevice")
-    assert save_to_device is not None and save_to_device.text() == "Save to device"
+    assert window.findChild(QPushButton, "savePreferencesToDevice") is None  # no Save to device
+    assert view_model.autosave.status.message == "停手 2 秒后写入设备"   # (its English is the catalogue's)
     screen.setValue(screen.value() - 1)
 
     toggle.setChecked(True)
@@ -3000,7 +3087,7 @@ def test_matrix12_lighting_editor_exposes_function_key_colors_only(
     assert window.findChild(QLabel, "functionKeyLightingNote") is None
     assert window.findChild(QLabel, "officialWhiteKeyLightingNote") is None
     assert any(
-        label.text() == "不带键号的 6 颗是状态灯，由 Codex 自动控制。"
+        label.text() == "不带键号的 6 颗是状态灯，显示 Codex 和桌面 AI 的对话状态；想留几颗给 Codex，到 设置 → AI 状态灯 里点选。"
         for label in window.findChildren(QLabel)
     )
     view_model.discard_draft()
@@ -3105,7 +3192,7 @@ def test_matrix12_lighting_editor_preserves_all_per_key_colors(
     )
     function_key._set_rgb((255, 0, 0), emit=True)
     editor._lighting_brightness.setValue(4)
-    window._save_banner.save_draft_requested.emit()  # 存为本地草稿
+    window._lighting_page.save(editor)   # what autosave does first: the editor into the draft
 
     saved = view_model.draft.config["lighting"]["under_key"]
     for index in range(12):
@@ -3182,8 +3269,8 @@ def test_key_mapping_save_as_profile_copies_names_and_selects_current_layout(
     stage = _mode_stage(window, qtbot)
     assert "Writing" in stage.bar.profile_label.text()
     assert stage.bar.state().profile_active is False
-    assert stage.bar.state().right in {"enable", "pending"}
-    assert stage.bar.enable.isVisible() or stage.bar.save.isVisible()
+    assert stage.bar.state().right == "enable"
+    assert stage.bar.enable.isVisible()
     view_model.discard_draft()
 
 
@@ -3378,16 +3465,11 @@ def test_profile_editor_saves_in_one_action_and_reads_back(
     assert snapshot is not None
     view_model.rename_profile(snapshot.active_profile_id, "Confirmed write")
 
-    # "保存到设备" in the bottom bar replaced the sync card's button (Mode页 定稿 v1).
+    # No 保存到设备: the rename goes to the device 2 s later by itself.
     _mode_stage(window, qtbot)
-    qtbot.waitUntil(lambda: _mode_stage(window, qtbot).bar.save.isVisible(), timeout=3000)
-    validate = _mode_stage(window).bar.save
-    assert validate.isEnabled()
-    qtbot.mouseClick(validate, Qt.LeftButton)
-    qtbot.waitUntil(
-        lambda: view_model.write_transaction.state is ConfigTransactionState.ACTIVE,
-        timeout=5000,
-    )
+    qtbot.waitUntil(lambda: _mode_stage(window, qtbot).bar.state().right == "pending", timeout=3000)
+    qtbot.waitUntil(lambda: view_model.autosave.status.state.value == "written", timeout=8000)
+    assert view_model.write_transaction.state is ConfigTransactionState.ACTIVE
     assert window.findChild(QPushButton, "confirmConfigurationWrite") is None
     assert view_model.draft is not None and not view_model.draft.is_dirty
     assert view_model.model.snapshot.profile_name == "Confirmed write"
@@ -3433,7 +3515,7 @@ def test_prompt_listener_resumes_after_successful_config_write(
     assert view_model.prompt_device._event_timer.isActive()
 
 
-def test_window_blocks_close_during_active_write(qtbot, contract, monkeypatch) -> None:
+def test_window_waits_for_an_active_write_then_closes(qtbot, contract, monkeypatch) -> None:
     gateway = DemoGateway(contract, "ready")
     view_model = MainViewModel(gateway, contract)
     window = MainWindow(view_model)
@@ -3448,8 +3530,14 @@ def test_window_blocks_close_during_active_write(qtbot, contract, monkeypatch) -
 
     window.closeEvent(event)
 
+    # 正在保存到设备…: no warning, it closes once the write is read back.
     assert not event.isAccepted()
-    assert warnings
+    assert not warnings
+    assert window.findChild(QDialog, "autosaveCloseWait") is not None
+    closed = []
+    monkeypatch.setattr(window, "close", lambda: closed.append(True))
+    view_model._set_write_transaction(ConfigTransaction(ConfigTransactionState.ACTIVE, "已读回"))
+    qtbot.waitUntil(lambda: closed == [True], timeout=1000)
     view_model._write_transaction = ConfigTransaction()
 
 
@@ -3513,6 +3601,8 @@ def test_discard_and_close_really_discards_dirty_draft(
     view_model.start()
     qtbot.waitUntil(lambda: view_model.draft is not None, timeout=1000)
     view_model.rename_profile(0, "Unsaved local profile")
+    # Not being written (failed / offline); waiting for a write: test_autosave_ui.
+    monkeypatch.setattr(window, "_autosave_must_finish", lambda: False)
     pick(monkeypatch, lambda _title, _text, keys: "discard" if "discard" in keys else "cancel")
     event = QCloseEvent()
 

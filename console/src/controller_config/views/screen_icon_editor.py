@@ -7,12 +7,12 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QImage, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
-    QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox,
+    QFileDialog, QFormLayout, QLabel, QMessageBox,
     QPushButton, QVBoxLayout, QWidget,
 )
 
 from controller_config.views.ui import notice
-from controller_config.views.ui import DotMatrixSlider, ProgressRingRow
+from controller_config.views.ui import DotMatrixSlider, NoticeBlock, ProgressRingRow, dialog_button_bar, trailing_buttons
 from controller_config.i18n import set_translatable_accessible_name, set_translatable_text, translate_ui_text
 from controller_config.screen_icon import icon_preview, load_icon_image, render_icon
 from controller_config.views.icon_material_review import IconMaterialReview
@@ -97,7 +97,6 @@ class ScreenIconEditor(QWidget):
         set_translatable_text(self.import_button, "选择首页图片")
         self.import_button.setProperty("buttonRole", "primary")
         self.import_button.clicked.connect(self._choose_image)
-        layout.addWidget(self.import_button)
         self.material_review = IconMaterialReview()
         self.material_review.changed.connect(self._sync_transfer)
         self.material_review.check.accepted.connect(self._accept_checked_image)
@@ -147,19 +146,21 @@ class ScreenIconEditor(QWidget):
         self.discard.setProperty("buttonRole", "ghost")
         set_translatable_text(self.discard, "取消选择")
         self.discard.clicked.connect(self.discard_candidate)
-        crop_layout.addWidget(self.discard)
+        crop_layout.addLayout(trailing_buttons(self.discard))
         layout.addWidget(self.crop_controls)
-        row = QHBoxLayout()
         self.device_buttons = {}
         for name, source in (("screenIconWrite", "应用到设备"), ("screenIconReset", "恢复默认首页")):
             button = QPushButton(objectName=name)
             set_translatable_text(button, source)
             button.setEnabled(False)
-            row.addWidget(button)
             self.device_buttons[name] = button
         self.device_buttons["screenIconWrite"].setProperty("buttonRole", "primary")
         self.device_buttons["screenIconReset"].setProperty("buttonRole", "secondary")
-        layout.addLayout(row)
+        # Closing actions, 应用到设备 (the primary one) last. In the 屏幕图标 dialog they
+        # move into its bottom row, beside ✕.
+        self.dialog_buttons = dialog_button_bar(
+            self.import_button, self.device_buttons["screenIconReset"],
+            self.device_buttons["screenIconWrite"])
         self.device_buttons["screenIconWrite"].clicked.connect(self._confirm_upload)
         self.device_buttons["screenIconReset"].clicked.connect(self._confirm_reset)
         self.reset_scope = label(
@@ -168,21 +169,24 @@ class ScreenIconEditor(QWidget):
         )
         self.device_buttons["screenIconReset"].hide()
         self.reset_scope.hide()
-        self.transfer_status = label("控制台图标协议接入尚未完成，暂不能写入或恢复默认。" if device_supported else
-              "当前固件尚未支持自定义图标，可先导入并预览。")
+        self.transfer_status = QLabel()
+        set_translatable_text(self.transfer_status, "控制台图标协议接入尚未完成，暂不能写入或恢复默认。" if device_supported else
+                              "当前固件尚未支持自定义图标，可先导入并预览。")
         self.transfer_status.hide()
+        # Transfer results and the retention note are blocks, not loose text by the buttons
+        # (design decision A7): a failure or an unknown result is the orange-triangle block.
+        self._transfer_block = NoticeBlock(self.transfer_status, "info")
+        layout.addWidget(self._transfer_block)
         # 进度条点阵样式 定稿 v1: a medium ring with the status words beside it.
         self.transfer_progress = ProgressRingRow(48, object_name="screenIconProgress")
         self.transfer_progress.hide()
         layout.addWidget(self.transfer_progress)
-        row = QHBoxLayout()
         self.refresh_button = QPushButton(objectName="screenIconRefresh")
         self.refresh_button.setProperty("buttonRole", "secondary")
         set_translatable_text(self.refresh_button, "重新读取")
         self.refresh_button.setEnabled(False)
         self.refresh_button.clicked.connect(self.refresh_requested)
         self.refresh_button.hide()
-        row.addWidget(self.refresh_button)
         self.cancel_button = QPushButton(objectName="screenIconCancel")
         self.cancel_button.setProperty("buttonRole", "ghost")
         set_translatable_text(self.cancel_button, "取消上传")
@@ -190,11 +194,11 @@ class ScreenIconEditor(QWidget):
         self.cancel_button.clicked.connect(self.cancel_requested)
         self.cancel_button.hide()
         self.transfer_progress.addWidget(self.cancel_button)  # 取消上传 at the right of the ring row
-        layout.addLayout(row)
-        self.local_retention = label(
-            "尚未应用到设备，退出软件后不会保留。",
-            "screenIconLocalRetention",
-        )
+        layout.addLayout(trailing_buttons(self.refresh_button))
+        self.local_retention = QLabel(objectName="screenIconLocalRetention")
+        set_translatable_text(self.local_retention, "尚未应用到设备，退出软件后不会保留。")
+        layout.addWidget(NoticeBlock(self.local_retention, "info"))
+        layout.addWidget(self.dialog_buttons)
         self._refresh_controls()
 
     def bind_transfer(self, transfer) -> None:
@@ -220,6 +224,7 @@ class ScreenIconEditor(QWidget):
                 self.transfer_status,
                 "当前固件尚未支持自定义图标，可先导入并预览。",
             )
+        self._transfer_block.set_tone("warning" if transfer.supported and transfer.state in {"error", "unknown"} else "info")
         self.transfer_progress.setVisible(transfer.busy)
         self.transfer_progress.ring.set_value(transfer.progress)
         self.transfer_progress.set_text(self.transfer_status.text())
@@ -258,6 +263,7 @@ class ScreenIconEditor(QWidget):
             not transfer.supported
             or transfer.state in {"error", "unknown"}
             or transfer.verified_upload is not None
+            or transfer.verified_reset   # 恢复默认 done: say so, like 其他图标 does
         ))
         self.import_button.setEnabled(not transfer.busy)
         self.discard.setEnabled(self.draft.is_dirty and not transfer.busy)

@@ -25,6 +25,10 @@ if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
 }
 & $Python -c 'from importlib.metadata import version; assert version("Nuitka") == "4.2.1"'
 if ($LASTEXITCODE -ne 0) { throw 'Build requires Nuitka 4.2.1 (Qt timer callback fix); install .[build] first' }
+# A console-v tag on this commit must name the version in the code (design decision);
+# untagged test builds pass. Checked before the previous build is removed.
+& $Python (Join-Path $ProjectDir 'tools\check_release_tag.py') --project $ProjectDir
+if ($LASTEXITCODE -ne 0) { throw 'Release tag does not match controller_config.__version__' }
 $Iscc = $null
 if (-not $SkipInstaller) {
     $Iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source

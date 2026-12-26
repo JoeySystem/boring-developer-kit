@@ -140,7 +140,7 @@ def test_set_selected_does_not_emit(qtbot) -> None:
 
 
 @pytest.mark.parametrize("control_id, tip", [
-    ("key.3", "点击调整该按键灯颜色"), ("key.1", "状态灯由 Codex 自动控制。"), ("encoder", "旋钮不带可配置灯光"),
+    ("key.3", "点击调整该按键灯颜色"), ("key.1", "状态灯显示各个 AI 对话的状态，颜色不在这里调。"), ("encoder", "旋钮不带可配置灯光"),
 ])
 def test_tooltips_keep_the_current_copy(qtbot, monkeypatch, control_id, tip) -> None:
     from controller_config.views.ui import device_top_view

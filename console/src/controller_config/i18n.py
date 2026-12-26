@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import weakref
 
 from PySide6.QtCore import (
@@ -53,18 +54,36 @@ def system_language() -> str:
     return normalize_language(QLocale.system().name()) or ENGLISH
 
 
-def translate_ui_text(source: str) -> str:
+def ui_language() -> str:
+    """The language the screens are drawn in now (Chinese when no app runs)."""
     application = QApplication.instance()
     language = (
         normalize_language(application.property("boringUiLanguage"))
         if isinstance(application, QApplication)
         else SIMPLIFIED_CHINESE
     )
-    return get_text_catalog().translate(source, language or SIMPLIFIED_CHINESE)
+    return language or SIMPLIFIED_CHINESE
+
+
+def translate_ui_text(source: str) -> str:
+    return get_text_catalog().translate(source, ui_language())
+
+
+_LONE_AMPERSAND = re.compile(r"(?<!&)&(?!&)")
+
+
+def literal_ampersands(text: str) -> str:
+    """Button, menu-item and group-box titles treat "&" as a keyboard shortcut
+    marker and hide it ("Power-on & controls" showed as "Power-on  controls").
+    The Console has no such shortcuts, so a lone "&" is doubled to show as typed;
+    an existing "&&" is left alone. Plain labels show "&" as is and never pass here."""
+    return _LONE_AMPERSAND.sub("&&", text)
 
 
 def set_translatable_text(widget: QLabel | QAbstractButton, source: str) -> None:
     translated = translate_ui_text(source)
+    if isinstance(widget, QAbstractButton):
+        translated = literal_ampersands(translated)
     widget.setProperty("boringI18nSource_text", source)
     widget.setText(translated)
     widget.setProperty("boringI18nRendered_text", widget.text())
@@ -160,7 +179,7 @@ class LanguageManager(QObject):
                         continue
                     seen.add(identity)
                     self._translate_object_text(
-                        action, "text", action.text, action.setText
+                        action, "text", action.text, action.setText, literal=True
                     )
                     self._translate_object_text(
                         action, "toolTip", action.toolTip, action.setToolTip
@@ -183,7 +202,7 @@ class LanguageManager(QObject):
             if identity in seen or action.property(SKIP_TRANSLATION_PROPERTY) is True:
                 continue
             seen.add(identity)
-            self._translate_object_text(action, "text", action.text, action.setText)
+            self._translate_object_text(action, "text", action.text, action.setText, literal=True)
             self._translate_object_text(
                 action, "toolTip", action.toolTip, action.setToolTip
             )
@@ -229,9 +248,9 @@ class LanguageManager(QObject):
         if isinstance(widget, QLabel):
             self._translate_object_text(widget, "text", widget.text, widget.setText)
         elif isinstance(widget, QAbstractButton):
-            self._translate_object_text(widget, "text", widget.text, widget.setText)
+            self._translate_object_text(widget, "text", widget.text, widget.setText, literal=True)
         elif isinstance(widget, QGroupBox):
-            self._translate_object_text(widget, "title", widget.title, widget.setTitle)
+            self._translate_object_text(widget, "title", widget.title, widget.setTitle, literal=True)
         elif isinstance(widget, (QLineEdit, QPlainTextEdit)):
             self._translate_object_text(
                 widget,
@@ -253,7 +272,10 @@ class LanguageManager(QObject):
         field: str,
         getter,
         setter,
+        *,
+        literal: bool = False,
     ) -> None:
+        """literal: a field that hides "&" (button text, menu item, group title)."""
         current = getter()
         if not current and obj.property(f"boringI18nSource_{field}") is None:
             return
@@ -267,6 +289,8 @@ class LanguageManager(QObject):
             source = current
             obj.setProperty(source_key, source)
         translated = self.translate(source)
+        if literal:
+            translated = literal_ampersands(translated)
         if translated != current:
             setter(translated)
         obj.setProperty(rendered_key, getter())

@@ -182,3 +182,106 @@ def test_dismiss_only_from_resting_states(harness):
     harness.controller.dismiss()
     assert harness.controller.transaction == FirmwareUpdateTransaction()
     assert harness.poll_intervals[-1] == 500
+
+
+# -- every FAILED says why: the page shows 详情 only when technical is set -------
+
+def _verifying(harness):
+    harness.started()
+    harness.controller.set_transaction(replace(
+        harness.controller.transaction, state=FirmwareUpdateState.VERIFYING, target_partition="ota_1",
+        received_size=harness.package.size))
+    harness.snapshot = replace(harness.snapshot, versions={
+        **harness.snapshot.versions, "firmware": harness.package.version, "build_id": harness.package.build_id})
+
+
+def _fail_by(harness, how: str) -> None:
+    c, package = harness.controller, harness.package
+    if how == "another device":
+        harness.started()
+        c.reconcile_snapshot(replace(harness.snapshot, identity={**harness.snapshot.identity, "serial": "OTHER"}))
+    elif how == "package context lost":
+        harness.started()
+        c.replace_silently(replace(c.transaction, package=None))
+        c.handle_completed("FW_STATUS", _status(package, "IDLE"))
+    elif how == "invalid response":
+        harness.started()
+        c.handle_completed("FW_STATUS", {"result": {}})
+    elif how == "device reports FAILED":
+        harness.started()
+        c.replace_silently(replace(c.transaction, restart_failed=False))
+        c.handle_completed("FW_STATUS", _status(package, "FAILED"))
+    elif how == "another image finalizing":
+        harness.started()
+        payload = _status(package, "FINALIZING")
+        payload["result"]["firmware_update"]["expected_version"] = "9.9.9"
+        c.handle_completed("FW_STATUS", payload)
+    elif how == "bad resume offset":
+        harness.started()
+        c.handle_completed("FW_STATUS", _status(package, "RECEIVING", package.size + 1))
+    elif how == "target partition changed":
+        harness.started()
+        c.set_transaction(replace(c.transaction, target_partition="ota_0"))
+        c.handle_completed("FW_STATUS", _status(package, "RECEIVING", 0))
+    elif how == "rejected command":
+        harness.started()
+        c.handle_failed("FW_BEGIN", BootstrapError(BootstrapKind.READ_FAILED, "x", "", error_name="VALIDATION_FAILED"))
+    elif how == "finalize deadline":
+        harness.started()
+        c.set_transaction(replace(c.transaction, state=FirmwareUpdateState.FINALIZING))
+        c.on_deadline()
+    elif how == "reconnect deadline twice":
+        harness.started()
+        c.set_transaction(replace(c.transaction, state=FirmwareUpdateState.WAITING_RECONNECT))
+        c.on_deadline()
+        c.on_deadline()
+    elif how == "rollback never cleared":
+        _verifying(harness)
+        c.handle_completed("FW_STATUS", _booted_status(package, rollback_pending=True))
+        c.on_deadline()
+    elif how == "wrong partition after reboot":
+        _verifying(harness)
+        payload = _booted_status(package)
+        payload["result"]["firmware_update"]["running_partition"] = "ota_0"
+        c.handle_completed("FW_STATUS", payload)
+    elif how == "a caller with no reason":
+        harness.started()
+        c.finish(FirmwareUpdateState.FAILED, "x")
+
+
+FAILURES = ["another device", "package context lost", "invalid response", "device reports FAILED",
+            "another image finalizing", "bad resume offset", "target partition changed", "rejected command",
+            "finalize deadline", "reconnect deadline twice", "rollback never cleared",
+            "wrong partition after reboot", "a caller with no reason"]
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_every_failure_has_a_technical_reason(harness, how):
+    _fail_by(harness, how)
+    assert harness.state is FirmwareUpdateState.FAILED, how
+    technical = harness.controller.transaction.technical
+    assert technical.strip(), how
+    # Each path explains itself; finish()'s fallback is only for a caller that did not.
+    assert ("→ FAILED" in technical) == (how == "a caller with no reason"), (how, technical)
+
+
+def test_rollback_wait_after_reboot_gets_the_confirm_window_and_says_what_the_device_waited_for(harness):
+    _verifying(harness)
+    payload = _booted_status(harness.package, rollback_pending=True)
+    payload["result"]["firmware_update"]["confirm_wait"] = {"reason": "usb_not_mounted", "stuck": False}
+    harness.controller.handle_completed("FW_STATUS", payload)
+    assert harness.controller.deadline.interval() == 60_000
+    harness.controller.on_deadline()
+    technical = harness.controller.transaction.technical
+    assert "60 s" in technical and "rollback_pending=True" in technical and "usb_not_mounted" in technical
+
+
+def test_reconnect_restarts_the_deadline_instead_of_using_what_the_reboot_left(harness):
+    harness.started()
+    harness.controller.set_transaction(replace(
+        harness.controller.transaction, state=FirmwareUpdateState.WAITING_RECONNECT, target_partition="ota_1"))
+    harness.controller.deadline.start(1)        # almost spent by the reboot
+    harness.controller.reconcile_snapshot(harness.snapshot)
+    assert harness.state is FirmwareUpdateState.VERIFYING
+    assert harness.controller.deadline.interval() == 15_000
+    assert harness.controller.deadline.remainingTime() > 10_000

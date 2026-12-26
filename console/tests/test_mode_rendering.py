@@ -37,7 +37,7 @@ def test_mode_switch_keeps_page_stage_and_device(session, monkeypatch, tmp_path,
         window._select_configuration_mode(mode)
         assert scroll.widget() is stage, "Changing Mode rebuilt the whole configuration page"
         assert _stage(window) is stage and stage.device is device
-        assert stage.state().word == ("CODEX" if mode == "codex" else "NORMAL")
+        assert stage.state().word == ("CODEX" if mode == "codex" else "BORING")
         assert device.geometry() == geometry
         qtbot.wait(150)
         assert device.geometry() == geometry
@@ -83,7 +83,7 @@ def test_rapid_mode_switch_after_draft_commit_uses_current_context(session, monk
     window, vm, gateway, _ = ready(session, monkeypatch, tmp_path)
     window._select_physical_control("key.8")
     current_editor(window).set_action({"type": "key", "usage": 14, "modifiers": [227]})
-    for mode, word in (("codex", "CODEX"), ("normal", "NORMAL")):
+    for mode, word in (("codex", "CODEX"), ("normal", "BORING")):
         window._select_configuration_mode(mode)
         stages = [stage for stage in window._content.findChildren(ModeStage) if stage.isVisible()]
         assert len(stages) == 1, "A pending-deletion stage remains in the active workspace"

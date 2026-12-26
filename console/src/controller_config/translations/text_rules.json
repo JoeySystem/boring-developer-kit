@@ -30,6 +30,20 @@
       ]
     },
     {
+      "message": "shortcut.combination_lost_screenshot",
+      "match": "没收到 (.+?) 后面的那个键：⌘⇧3、⌘⇧4、⌘⇧5 是 macOS 的截屏快捷键，系统会先拿走，录不进来。要让这颗键截屏，请在“选别的动作 → 手动选一个键”里选数字键，再勾上 ⌘ 和 ⇧。",
+      "translate": [
+        1
+      ]
+    },
+    {
+      "message": "shortcut.combination_lost",
+      "match": "没收到 (.+?) 后面的那个键：它多半是系统或别的应用（比如截屏、微信）的全局快捷键，被先拿走了。可以先退出那个应用再录，或在“选别的动作 → 手动选一个键”里直接选。",
+      "translate": [
+        1
+      ]
+    },
+    {
       "message": "action.side_modifier_combination",
       "match": "((?:[⌃⇧⌥⌘]+)|(?:(?:Control|Ctrl|Shift|Option|Alt|Command|Win|GUI)(?: \\+ |\\+))+)([左右] (?:Control|Ctrl|Shift|Option|Alt|Command|Win|GUI))",
       "translate": [
@@ -1183,7 +1197,46 @@
     },
     {
       "message": "prompt_device.line_702",
-      "match": "助手暂时暂停；(.*?)完成后会自动恢复监听"
+      "match": "助手暂时暂停；(.*?)完成后会自动恢复监听",
+      "translate": [
+        1
+      ]
+    },
+    {
+      "message": "voice.global_card_shared_pending",
+      "match": "BORING／Codex 共用 · 所有 Profile：(.+) · 本地待保存",
+      "translate": [
+        1
+      ]
+    },
+    {
+      "message": "voice.global_card_shared",
+      "match": "BORING／Codex 共用 · 所有 Profile：(.+)",
+      "translate": [
+        1
+      ]
+    },
+    {
+      "message": "voice.global_card_profile",
+      "match": "当前 Profile · (.+?)：(.+)；没有设备级语音覆盖。",
+      "translate": [
+        1,
+        2
+      ]
+    },
+    {
+      "message": "voice.provider_manual",
+      "match": "(.+)（已有手动设置）",
+      "translate": [
+        1
+      ]
+    },
+    {
+      "message": "voice.use_preset",
+      "match": "使用预设：(.+)",
+      "translate": [
+        1
+      ]
     },
     {
       "message": "prompt_helper.line_70",
@@ -1606,7 +1659,10 @@
     },
     {
       "message": "views.main_window.line_3804",
-      "match": "(.*?)\\ (.*?)\\ ·\\ 未设置"
+      "match": "(.*?)\\ (.*?)\\ ·\\ 未设置",
+      "translate": [
+        2
+      ]
     },
     {
       "message": "views.main_window.line_3807",
@@ -1678,6 +1734,14 @@
       "message": "ble_name_byte_limit"
     },
     {
+      "message": "desktop_agents.working_lights",
+      "match": "工作中 · 亮着 (\\d+) 颗灯，共 (\\d+) 颗"
+    },
+    {
+      "message": "desktop_agents.working_lights_needs_accessibility",
+      "match": "工作中 · 亮着 (\\d+) 颗灯，共 (\\d+) 颗；需要辅助功能权限才能按灯跳到对话"
+    },
+    {
       "message": "desktop_agents.active",
       "match": "工作中，占用 (\\d+) 颗灯"
     },
@@ -1713,6 +1777,13 @@
     {
       "message": "desktop_agents.detail",
       "match": "技术信息：(.*)"
+    },
+    {
+      "message": "prompt.direction_named",
+      "match": "([↑→↓←]) ([上右下左]) · (.+)",
+      "translate": [
+        2
+      ]
     }
   ]
 }

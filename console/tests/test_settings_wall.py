@@ -70,6 +70,7 @@ class FakeLink(QObject):
         super().__init__()
         self.enabled = availability != link_codes.DISABLED
         self.availability = availability
+        self.light_keys = (1, 2, 4, 5, 6, 7)[:lights]
         self.lights_in_use = lights
         self.fault_reason = ""
         self.fault_detail = ""
@@ -172,7 +173,7 @@ def test_claude_tile_states(qtbot, monkeypatch):
         overflow=(),
     )
     bridge.changed.emit()
-    assert tile.state.text() == "已开启 · 正在显示 2 个 Claude 会话"
+    assert tile.state.text() == "工作中 · 亮着 2 颗灯，共 6 颗"   # design decision: slots 0 and 3 are keys 1 and 5
 
     bridge.registry = SimpleNamespace(sessions=bridge.registry.sessions,
                                       overflow=(SimpleNamespace(session_id="z", slot=None),))
@@ -218,7 +219,8 @@ def test_claude_tile_shows_one_fix_action_when_something_is_wrong(qtbot):
     (link_codes.DISABLED, 0, "未开启"),
     (link_codes.APP_NOT_RUNNING, 0, "等待豆包打开"),
     (link_codes.ACTIVE, 0, "工作中 · 有对话时才亮灯"),
-    (link_codes.ACTIVE, 2, "工作中，占用 2 颗灯"),
+    (link_codes.ACTIVE, 1, "工作中 · 亮着 1 颗灯，共 6 颗"),
+    (link_codes.ACTIVE, 2, "工作中 · 亮着 2 颗灯，共 6 颗"),
     (link_codes.UNAVAILABLE_NO_DEVICE, 0, "等待设备"),
 ])
 def test_doubao_tile_states(qtbot, availability, lights, expected):
@@ -444,13 +446,15 @@ def test_codex_tile_follows_the_device_and_the_usage_data(qtbot):
     assert "内置支持，无需设置" not in tile.state.text()
 
 
-def test_lamps_are_numbered_one_two_on_top_and_three_to_six_below():
-    # the firmware owner 定的编号（design decision）：固件的 Agent 1～6，上排 1、2，下排 3～6。
+def test_lamps_are_numbered_one_to_six():
+    # 位置还是 the firmware owner 定的：固件的 Agent 1～6，上排 2 颗、下排 4 颗。
+    # 小图标灯的序号 1～6，不标键号（design decision 补记 两次说"保持 1～6"）。
     top, bottom = LampLayout.ROWS
     assert [number for _column, number in top] == [1, 2]
     assert [number for _column, number in bottom] == [3, 4, 5, 6]
     assert [column for column, _number in top] == [1, 2]
     assert [column for column, _number in bottom] == [0, 1, 2, 3]
+    assert LampLayout.SIZE == 28  # 20 → 28，好点中（design decision 简版分灯 v0）
 
 
 def test_lamps_tile_reminds_only_when_claude_and_doubao_are_both_on(qtbot):
@@ -460,17 +464,172 @@ def test_lamps_tile_reminds_only_when_claude_and_doubao_are_both_on(qtbot):
     qtbot.addWidget(tile)
     assert tile.note.text() == LampsTile.RULE and tile.shared.text() == LampsTile.SHARED
     assert not tile.note.isHidden() and tile.shared.isHidden()
+    assert tile.shared._mark._tone == "hint"  # 橙色小圆点：是提醒，不是出错
+    assert [label.text() for _swatch, label in tile.legend.items] == [LampsTile.LEGEND_CODEX, LampsTile.LEGEND_REST]
 
     bridge.enabled = True
     bridge.changed.emit()
     assert not tile.note.isHidden() and tile.shared.isHidden()
 
     link.set_enabled(True)
+    link.changed.emit()
     assert tile.note.isHidden() and not tile.shared.isHidden()
 
     bridge.enabled = False
     bridge.changed.emit()
     assert not tile.note.isHidden() and tile.shared.isHidden()
+
+    # the firmware owner 可以换掉"什么时候提醒"。
+    tile.wants_hint = lambda: True
+    tile.refresh()
+    assert tile.note.isHidden() and not tile.shared.isHidden()
+
+
+def test_lamp_legend_wraps_inside_a_narrow_tile(qtbot):
+    # 英文图例一行放不下：第二项折到下一行，图例自己长高，不被裁掉。
+    from controller_config.views.settings_wall import LampLegend
+
+    host = QWidget()
+    box = QVBoxLayout(host)
+    box.setContentsMargins(0, 0, 0, 0)
+    legend = LampLegend(((True, "Kept for Codex"), (False, "Claude and Doubao")))
+    box.addWidget(legend)
+    box.addStretch(1)
+    qtbot.addWidget(host)
+    host.resize(140, 120)
+    host.show()
+    qtbot.waitUntil(lambda: legend.height() >= legend.heightForWidth(legend.width()))
+    one_line = legend.heightForWidth(1000)
+    assert legend.height() > one_line
+    for swatch, label in legend.items:
+        assert legend.rect().contains(label.geometry()) and legend.rect().contains(swatch.geometry())
+
+
+def _click_lamp(qtbot, tile, number):
+    view = tile.layout_view
+    for row, lamps in enumerate(LampLayout.ROWS):
+        for column, shown in lamps:
+            if shown == number:
+                qtbot.mouseClick(view, Qt.MouseButton.LeftButton, pos=view._box(row, column).center().toPoint())
+                return
+    raise AssertionError(number)
+
+
+def test_clicking_lamps_keeps_them_for_codex_at_most_five(qtbot):
+    # design decision 简版分灯：点一下留给 Codex，再点收回；最多 5 颗，第 6 颗点不上。
+    tile = LampsTile(FakeBridge(), FakeLink(link_codes.DISABLED))
+    qtbot.addWidget(tile)
+    seen = []
+    tile.codex_slots_changed.connect(seen.append)
+    assert tile.codex_slots() == frozenset()
+
+    _click_lamp(qtbot, tile, 5)
+    _click_lamp(qtbot, tile, 6)
+    assert seen == [frozenset({4}), frozenset({4, 5})]   # 零起槽位：灯 5、6 是槽位 4、5
+    assert tile.codex_slots() == frozenset({4, 5})
+
+    _click_lamp(qtbot, tile, 5)
+    assert seen[-1] == frozenset({5}) and tile.codex_slots() == frozenset({5})
+
+    for number in (1, 2, 3, 4):
+        _click_lamp(qtbot, tile, number)
+    assert tile.codex_slots() == frozenset({0, 1, 2, 3, 5}) and len(seen) == 7
+    _click_lamp(qtbot, tile, 5)   # 第 6 颗：不响应，不发信号
+    assert tile.codex_slots() == frozenset({0, 1, 2, 3, 5}) and len(seen) == 7
+    _click_lamp(qtbot, tile, 1)   # 收回总是可以
+    assert seen[-1] == frozenset({1, 2, 3, 5})
+
+    # 点在灯外面不算。
+    qtbot.mouseClick(tile.layout_view, Qt.MouseButton.LeftButton, pos=QPoint(2, 2))
+    assert len(seen) == 8
+
+
+def test_stored_codex_lamps_go_in_without_a_signal(qtbot):
+    tile = LampsTile(FakeBridge(), FakeLink(link_codes.DISABLED), codex_slots={0, 5})
+    qtbot.addWidget(tile)
+    seen = []
+    tile.codex_slots_changed.connect(seen.append)
+    assert tile.codex_slots() == frozenset({0, 5})
+    tile.set_codex_slots([2])
+    assert tile.codex_slots() == frozenset({2}) and seen == []
+    for wrong in ({6}, {-1}, set(range(6))):
+        with pytest.raises(ValueError):
+            tile.set_codex_slots(wrong)
+
+
+def test_codex_lamp_slots_are_the_hubs_slots_and_device_keys():
+    # 给 the firmware owner 的对应关系：槽位 n = 图上的灯 n + 1 = 设备键 DESKTOP_AGENT_SLOT_KEYS[n]。
+    from controller_config.claude_sessions import CLAUDE_STATUS_KEYS
+    from controller_config.desktop_status_wire import SLOTS
+    from controller_config.protocol.contract import DESKTOP_AGENT_SLOT_KEYS
+
+    numbers = sorted(number for row in LampLayout.ROWS for _column, number in row)
+    assert [number - 1 for number in numbers] == list(range(SLOTS))
+    assert DESKTOP_AGENT_SLOT_KEYS == (1, 2, 4, 5, 6, 7)
+    assert CLAUDE_STATUS_KEYS == tuple(f"key.{key}" for key in DESKTOP_AGENT_SLOT_KEYS)
+    assert LampLayout.MAX_CODEX == SLOTS - 1
+
+
+def test_turning_doubao_on_asks_first_and_reports_the_answer(qtbot, monkeypatch):
+    # design decision 戊：从关拨到开先弹说明，开关先不动；「取消」回到关，「启用」才开。
+    link = FakeLink(link_codes.DISABLED)
+    tile = DoubaoTile(link, FakePermissions(), poll_ms=60_000)
+    qtbot.addWidget(tile)
+    answers, asked = [], []
+    tile.consent_answered.connect(answers.append)
+
+    def cancel(_parent, title, text, *_a, **_k):
+        asked.append((title, text, tile.enabled.isChecked()))
+        return QMessageBox.StandardButton.Cancel
+
+    answer_questions(monkeypatch, cancel)
+    tile.enabled.click()
+    assert asked == [(DoubaoTile.CONSENT_TITLE, DoubaoTile.CONSENT_TEXT, False)]  # 弹框时开关还是关
+    assert answers == [False] and link.enabled is False and not tile.enabled.isChecked()
+    assert tile.state.text() == "未开启"
+
+    def agree(*_a, **_k):
+        assert link.enabled is False  # 先发信号，再打开
+        return QMessageBox.StandardButton.Yes
+
+    answer_questions(monkeypatch, agree)
+    tile.enabled.click()
+    assert answers == [False, True] and link.enabled is True and tile.enabled.isChecked()
+
+    # 关掉不问。
+    answer_questions(monkeypatch, lambda *_a, **_k: pytest.fail("关掉时不该弹说明"))
+    tile.enabled.click()
+    assert link.enabled is False and answers == [False, True]
+
+
+def test_doubao_consent_can_be_skipped_by_the_stored_answer(qtbot, monkeypatch):
+    # "点过启用就不再弹"由 the firmware owner 存；界面只问 needs_consent()，默认每次都弹。
+    link = FakeLink(link_codes.DISABLED)
+    tile = DoubaoTile(link, FakePermissions(), poll_ms=60_000, needs_consent=lambda: False)
+    qtbot.addWidget(tile)
+    answers = []
+    tile.consent_answered.connect(answers.append)
+    answer_questions(monkeypatch, lambda *_a, **_k: pytest.fail("不该再弹说明"))
+    tile.enabled.click()
+    assert link.enabled is True and answers == []
+    assert DoubaoTile(FakeLink(link_codes.DISABLED), FakePermissions(), poll_ms=60_000).needs_consent() is True
+
+
+def test_doubao_consent_dialog_uses_the_shared_shell_and_width_rule(qtbot, monkeypatch):
+    # 外壳用统一弹窗；中文、日文 360 宽，英文字多用 480（notice 的现有规则），按钮「取消」「启用」。
+    from notice_helpers import answer_dialogs
+    from controller_config.views.ui import dialog as dialog_shell
+
+    link = FakeLink(link_codes.DISABLED)
+    tile = DoubaoTile(link, FakePermissions(), poll_ms=60_000)
+    qtbot.addWidget(tile)
+    seen = answer_dialogs(monkeypatch, lambda info: next(k for k, v in info["buttons"].items() if v == "启用"))
+    tile.enabled.click()
+    (info,) = seen
+    assert info["title"] == DoubaoTile.CONSENT_TITLE and info["text"] == DoubaoTile.CONSENT_TEXT
+    assert list(info["buttons"].values()) == ["取消", "启用"]
+    assert info["dialog"]._width == dialog_shell.SMALL
+    assert link.enabled is True
 
 
 def test_new_wall_copy_is_translated():
@@ -479,8 +638,8 @@ def test_new_wall_copy_is_translated():
     catalog = get_text_catalog()
     for source in (
         "AI 状态灯", "未开启", "已开启", "了解更多 ›", "详情 ›", "去允许", "开始校准",
-        "正在显示 {count} 个 Claude 会话", "6 个灯已占满，新会话暂不显示", "状态灯没有生效",
-        "等待豆包打开", "工作中，占用 {count} 颗灯", ClaudeStatusTile.USE, DoubaoTile.USE,
+        "工作中 · 亮着 1 颗灯，共 6 颗", "工作中 · 亮着 2 颗灯，共 6 颗", "6 个灯已占满，新会话暂不显示", "状态灯没有生效",
+        "等待豆包打开", ClaudeStatusTile.USE, DoubaoTile.USE,
         DoubaoTile.NEEDS_ACCESS, "6 颗状态灯", "复制诊断信息", "诊断信息已复制，可以粘贴给客服",
         "工作中 · Codex 刚发来任务状态", "{count} 分钟前收到 Codex 的任务状态",
         "{count} 小时前收到 Codex 的任务状态", "没有检测到 Codex 或 ChatGPT", "连接设备后显示 Codex 的状态",
@@ -489,6 +648,7 @@ def test_new_wall_copy_is_translated():
         "额度数据更新于 {time} · 来自本地日志，可能滞后", LampsTile.RULE, LampsTile.SHARED,
         DoubaoTile.NEEDS_FIRMWARE, DoubaoTile.ACTIVE_IDLE, "去更新", "恢复出厂…",
         "用动画演示怎么开机、连接和操作设备。", "开启豆包状态灯",
+        DoubaoTile.CONSENT_TITLE, DoubaoTile.CONSENT_TEXT, LampsTile.LEGEND_CODEX, LampsTile.LEGEND_REST,
     ):
         for language in ("en_US", "ja_JP"):
             assert catalog.translate(source, language) != source, (source, language)
@@ -559,6 +719,37 @@ def test_bluetooth_permission_shows_in_device_info_only_over_bluetooth(session, 
     window._content.render_inputs = None
     window.render(vm.model)
     assert _current(window).findChild(QLabel, "deviceBluetoothPermission") is None  # Windows：不出现
+
+
+def test_changing_settings_group_slides_the_new_group_in(session, qtbot):  # noqa: F811
+    """design decision D: the designer saw AI 状态灯 arrive with no motion (Windows 0.3.0). Every
+    group of Settings now comes in like 灯光与反馈 does; picking the group already shown
+    only redraws."""
+    window, vm, _gateway, _snapshot, _store = session
+    window._reduce_motion = False
+    window._select_settings_section("device")
+    arrival = window._page_arrival
+    if arrival is not None:
+        qtbot.waitUntil(lambda: not arrival.running(), timeout=1500)
+
+    window._select_settings_section("ai")
+
+    arrival = window._page_arrival
+    assert vm.page == "settings" and window._settings_section == "ai"
+    assert arrival is not None and arrival.running()
+    assert arrival._direction == 1   # like every page under Settings: from the right
+    qtbot.waitUntil(lambda: bool(arrival._blocks), timeout=1000)
+    tiles = [block for block in arrival._blocks if block.rect.width() > 0]
+    assert len(tiles) >= 3   # the rail and the AI tiles slide in
+    qtbot.waitUntil(lambda: not arrival.running(), timeout=1500)
+    assert window._content.graphicsEffect() is None   # the real page is shown again
+
+    window._select_settings_section("ai")
+    assert not arrival.running()
+
+    window._reduce_motion = True
+    window._select_settings_section("system")
+    assert window._settings_section == "system" and not arrival.running()
 
 
 def test_rail_sits_right_next_to_the_wall_when_the_window_is_wide(session):  # noqa: F811
@@ -672,3 +863,23 @@ def test_doubao_tile_pops_its_mark_when_permission_comes_back(qtbot, monkeypatch
     assert pop is not None and pop.animation.state() == pop.animation.State.Running
     tile.refresh()   # nothing new: no second pop
     assert len(tile.findChildren(CrossFade)) == 1
+
+
+def test_falling_blocks_keep_their_rounded_corners_clear(session, qtbot):  # noqa: F811
+    """ (0.3.2): a dark square showed round the Prompt status bar's rounded
+    ends. The pieces that fall into place were pictured with a square fill under them;
+    their corners must stay see-through, like the real bar and tiles."""
+    window, _vm, _gateway, _snapshot, _store = session
+    window._reduce_motion = False
+    for page in ("prompts", "settings"):
+        window._navigate(page)
+        arrival = window._page_arrival
+        assert arrival is not None
+        qtbot.waitUntil(lambda: bool(arrival._blocks), timeout=1500)
+        pictures = [block.picture for block in arrival._blocks if block.rect.width() > 0]
+        assert pictures
+        for picture in pictures:
+            image = picture.toImage()
+            assert image.pixelColor(0, 0).alpha() == 0, page
+            assert image.pixelColor(image.width() - 1, image.height() - 1).alpha() == 0, page
+        qtbot.waitUntil(lambda: not arrival.running(), timeout=1500)

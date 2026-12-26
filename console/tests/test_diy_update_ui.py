@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtNetwork import QNetworkReply
-from PySide6.QtWidgets import QLabel, QPushButton
+from PySide6.QtWidgets import QWidget, QLabel, QPushButton
 
 from controller_config.build_identity import BuildIdentity
 from controller_config.desktop_update import UpdateStatus
@@ -99,8 +99,8 @@ def test_non_official_about_page_has_switch_entry_without_update_controls(
         "" if window._nav_buttons["settings"].property("compactNavigation") else "Settings"
     )
     assert not window._nav_buttons["settings"].property("desktopUpdateState")
-    assert ui.progress.isHidden()
-    assert ui.row.isHidden()
+    assert window.findChild(QLabel, "desktopUpdateInlineMessage") is None
+    assert not window.findChildren(QWidget, "updateNoticeArea")   # no strip at the bottom
 
     window._nav_buttons["settings"].set_update_notice(firmware=True)
     assert window._nav_buttons["settings"].firmware_notice_visible()
@@ -298,7 +298,7 @@ def test_custom_switch_uses_qt_network_then_opens_current_package(
         ("自定义版本", "Custom build", "カスタム版"),
         ("构建信息不可用", "Build information unavailable", "ビルド情報を確認できません"),
         ("官方版本", "Official build", "公式版"),
-        ("切换到官方版本", "Get the official version", "公式版を入手"),
+        ("切换到官方版本", "Switch to official", "公式版を入手"),
         ("下载官方版本", "Download official version", "公式版をダウンロード"),
         ("暂时无法获取官方安装包，请重试。", "Could not get the official installer. Try again.", "公式インストーラーを取得できませんでした。もう一度お試しください。"),
         (

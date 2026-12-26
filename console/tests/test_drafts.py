@@ -239,7 +239,7 @@ def test_agent_templates_create_valid_local_profiles(qtbot, contract) -> None:
     assert workbuddy.mapping(workbuddy_profile_id, "key.9")["action"] == {
         "type": "key",
         "usage": 40,
-        "modifiers": [227],
+        "modifiers": [225],
     }
     assert snapshot.profile_name == "Default"
 
@@ -265,12 +265,13 @@ def test_windows_agent_templates_use_windows_names_and_shortcuts(
     assert draft.mapping(profile_id, "key.9")["action"] == {
         "type": "key",
         "usage": 40,
-        "modifiers": [224],
+        "modifiers": [225],
     }
     assert draft.mapping(profile_id, "key.11")["action"]["modifiers"] == [224]
+    # WorkBuddy puts its own 上一个任务 (Ctrl+[) where the common preset has redo.
     assert draft.mapping(profile_id, "joystick.left")["action"] == {
         "type": "key",
-        "usage": 28,
+        "usage": 47,
         "modifiers": [224],
     }
 

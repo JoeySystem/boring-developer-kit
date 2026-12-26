@@ -24,17 +24,17 @@ def test_available_snooze_manual_expiry_and_downloaded(session,tmp_path):
     ui.reminders=UpdateReminders(QSettings(str(tmp_path/'pause.ini'),QSettings.IniFormat),clock=lambda:now[0])
     ui.refresh()
     assert ui.window._nav_buttons['settings'].property('firmwareUpdateAvailable') is True
-    ui.snooze.click()
+    ui.snooze_update()
     assert ui.window._nav_buttons['settings'].property('firmwareUpdateAvailable') is False
     ui.reveal()
     assert ui.window._nav_buttons['settings'].property('firmwareUpdateAvailable') is True
-    ui.snooze.click()
+    ui.snooze_update()
     now[0]+=86400
     ui.refresh()
     assert ui.window._nav_buttons['settings'].property('firmwareUpdateAvailable') is True
     offer(session, state=RemoteFirmwareState.DOWNLOADED)
     assert ui.window._nav_buttons['settings'].property('firmwareUpdateAvailable') is True
-    assert '安装' in ui.action.text()
+    assert ui.offer() == 'downloaded'
 
 
 def test_current_older_custom_disconnected_do_not_offer(session):
@@ -53,7 +53,7 @@ def test_device_b_not_suppressed_by_a(session,tmp_path):
     window,vm,gateway,original,_=session
     ui,snap=offer(session)
     ui.reminders=UpdateReminders(QSettings(str(tmp_path/'pause.ini'),QSettings.IniFormat))
-    ui.snooze.click()
+    ui.snooze_update()
     b=replace(snap,identity={**snap.identity,'serial':'DEVICE-B'})
     gateway.snapshot_ready.emit(b)
     vm._remote_firmware_device=tuple(str(b.identity[k]) for k in ('serial','product_id','hardware_id'))
@@ -65,7 +65,7 @@ def test_manual_check_bypasses_pause_after_async_response(session,tmp_path):
     window,vm,_,_,_=session
     ui,_=offer(session)
     ui.reminders=UpdateReminders(QSettings(str(tmp_path/'pause.ini'),QSettings.IniFormat))
-    ui.snooze.click()
+    ui.snooze_update()
     release=vm.remote_firmware.release
     ui.reveal()
     vm._set_remote_firmware(RemoteFirmwareCheck(state=RemoteFirmwareState.CHECKING))
@@ -83,8 +83,7 @@ def test_opening_offer_acknowledges_only_that_device_and_target_for_session(sess
     button.click()
     assert vm.page == 'settings'
     assert button.property('firmwareUpdateAvailable') is True
-    qtbot.waitUntil(lambda: ui.action.isVisible())
-    ui.action.click()
+    ui.open_update()
     assert vm.page == 'firmware'
     assert button.property('firmwareUpdateAvailable') is False
     ui.refresh()
@@ -120,3 +119,50 @@ def test_opening_offer_acknowledges_only_that_device_and_target_for_session(sess
         ),
     ))
     assert button.property('firmwareUpdateAvailable') is True
+
+
+def _card_button(window, name):
+    from PySide6.QtWidgets import QPushButton
+    window._select_settings_section('updates')
+    layout = window._content_layout
+    page = layout.itemAt(layout.count() - 1).widget()   # the page on show, not a cached one
+    found = [b for b in page.findChildren(QPushButton, name) if not b.isHidden()]
+    return found[0] if found else None
+
+
+def test_updates_card_carries_the_offer_instead_of_a_bottom_strip(session, qtbot, tmp_path):
+    """No strip at the bottom; the 设备固件 card's
+    corner button turns orange, the found line is orange with a dot, 稍后提醒 sits under it."""
+    from PySide6.QtWidgets import QLabel
+    window, vm, *_ = session
+    window.show()
+    ui, _snap = offer(session)
+    ui.reminders = UpdateReminders(QSettings(str(tmp_path / 'pause.ini'), QSettings.IniFormat))
+    ui.refresh()
+    assert not hasattr(window, '_firmware_update_footer')
+    corner = _card_button(window, 'openFirmwareUpdates')
+    assert corner.text() == window._language_manager.translate('查看更新')
+    assert corner.property('wallRole') == 'primary'
+    layout = window._content_layout
+    found = layout.itemAt(layout.count() - 1).widget().findChild(QLabel, 'firmwareOverviewMessage')
+    assert found.property('found') is True
+    snooze = _card_button(window, 'snoozeFirmwareUpdate')
+    snooze.click()
+    assert window._nav_buttons['settings'].property('firmwareUpdateAvailable') is False
+    assert snooze.isHidden()
+    assert _card_button(window, 'snoozeFirmwareUpdate') is None
+    _card_button(window, 'openFirmwareUpdates').click()
+    assert vm.page == 'firmware'
+
+    offer(session, state=RemoteFirmwareState.DOWNLOADED)
+    corner = _card_button(window, 'openFirmwareUpdates')
+    assert corner.text() == window._language_manager.translate('查看安装')
+    assert _card_button(window, 'snoozeFirmwareUpdate') is None
+
+
+def test_updates_card_without_offer_keeps_the_plain_button(session):
+    window, *_ = session
+    window.show()
+    corner = _card_button(window, 'openFirmwareUpdates')
+    assert corner.text() == window._language_manager.translate('固件更新…')
+    assert corner.property('wallRole') == 'plain'

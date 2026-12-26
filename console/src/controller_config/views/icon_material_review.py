@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
 
 from controller_config.i18n import set_translatable_text
 from controller_config.icon_material_check import IconMaterialCheck
+from controller_config.views.ui.button import Button
 
 
 REASONS = {
@@ -30,10 +31,10 @@ class IconMaterialReview(QWidget):
         self.message.setWordWrap(True)
         self.message.setTextFormat(Qt.PlainText)
         layout.addWidget(self.message)
-        self.cancel_button = QPushButton(objectName="iconMaterialCancel")
+        self.cancel_button = Button("", "secondary", object_name="iconMaterialCancel")
         set_translatable_text(self.cancel_button, "取消素材检查")
         self.cancel_button.clicked.connect(self.cancel)
-        layout.addWidget(self.cancel_button)
+        layout.addWidget(self.cancel_button, alignment=Qt.AlignRight)  # as wide as its text
         self.check = IconMaterialCheck(self)
         self.check.busy_changed.connect(self._busy_changed)
         self.check.rejected.connect(self._rejected)

@@ -148,8 +148,9 @@ def test_windows_names_the_key_with_windows_words(qtbot, ui_language):
     _key(recorder._capture, QEvent.KeyPress, Qt.Key_Control, Qt.ControlModifier)
     _key(recorder._capture, QEvent.KeyPress, Qt.Key_Alt, Qt.ControlModifier | Qt.AltModifier)
     _key(recorder._capture, QEvent.KeyRelease, Qt.Key_Alt, Qt.ControlModifier)
+    # Two modifiers and no key are no longer saved (第 15 条); the hint still names them the Windows way.
     assert recorder.findChild(QLabel, 'shortcutRecorderMessage').text().startswith(
-        'Only Ctrl + Left Alt was recorded.')
+        'The key after Ctrl + Left Alt never arrived')
 
 
 def test_option_space_that_arrives_is_a_combination_without_the_hint(qtbot, ui_language):
@@ -197,3 +198,94 @@ def test_voice_key_recorders_do_not_call_a_lone_modifier_a_lost_combination(qtbo
     _assert_voice_wording(voice._shortcut_recorder)
     _press_release_option(send._shortcut_recorder, 'macos')
     assert send._shortcut_recorder.findChild(QLabel, 'shortcutRecorderMessage').text().startswith('只录到了 ')
+
+
+# -- a combination whose last key another owner took (design ticket 第 15 条) --
+# ⌘⇧4 (macOS 截屏) or ⌃⌘A (WeChat 截屏): the key goes to its owner, Qt only sees the
+# modifiers. The recorder must not save half a shortcut; it says what happened and
+# keeps recording.
+
+def _press_release_combination(recorder, presses):
+    recorder.start_recording()
+    held = Qt.NoModifier
+    for key, flag in presses:
+        held |= flag
+        _key(recorder._capture, QEvent.KeyPress, key, held)
+    for key, flag in reversed(presses):
+        held &= ~flag
+        _key(recorder._capture, QEvent.KeyRelease, key, held)
+
+
+def test_command_shift_without_its_key_is_not_saved_and_names_the_screenshot_shortcut(qtbot, ui_language):
+    ui_language('zh_CN')
+    recorder = ShortcutRecorder({'type': 'none'}, platform='macos')
+    qtbot.addWidget(recorder)
+    recorded = []
+    recorder.shortcut_recorded.connect(recorded.append)
+    # On a Mac, Qt reports Command as ControlModifier.
+    _press_release_combination(recorder, [(Qt.Key_Control, Qt.ControlModifier), (Qt.Key_Shift, Qt.ShiftModifier)])
+    assert recorded == []
+    assert recorder.is_recording
+    message = recorder.findChild(QLabel, 'shortcutRecorderMessage').text()
+    assert '截屏' in message and '手动选一个键' in message
+    # Still recording: the next real try records the whole shortcut.
+    qtbot.keyClick(recorder._capture, Qt.Key_N, Qt.ControlModifier)
+    assert recorded == [{'type': 'key', 'usage': 17, 'modifiers': [227]}]
+
+
+@pytest.mark.parametrize('language', ['zh_CN', 'en_US', 'ja_JP'])
+def test_control_command_without_its_key_says_another_app_took_it(qtbot, ui_language, language):
+    ui_language(language)
+    recorder = ShortcutRecorder({'type': 'none'}, platform='macos')
+    qtbot.addWidget(recorder)
+    recorded = []
+    recorder.shortcut_recorded.connect(recorded.append)
+    _press_release_combination(recorder, [(Qt.Key_Meta, Qt.MetaModifier), (Qt.Key_Control, Qt.ControlModifier)])
+    assert recorded == []
+    message = recorder.findChild(QLabel, 'shortcutRecorderMessage').text()
+    assert '没收到' not in message or language == 'zh_CN'
+    assert ('微信' in message) if language == 'zh_CN' else ('WeChat' in message)
+
+
+def test_voice_key_may_still_be_modifiers_alone(qtbot, ui_language):
+    ui_language('zh_CN')
+    recorder = ShortcutRecorder({'type': 'none'}, platform='macos')
+    recorder.voice_key = True
+    qtbot.addWidget(recorder)
+    recorded = []
+    recorder.shortcut_recorded.connect(recorded.append)
+    _press_release_combination(recorder, [(Qt.Key_Control, Qt.ControlModifier), (Qt.Key_Alt, Qt.AltModifier)])
+    assert len(recorded) == 1
+
+
+# -- 录制框 grows and shrinks with its line  --
+
+def test_recorder_box_eases_open_and_closed(qtbot, ui_language):
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+    from controller_config.views.ui import motion
+    ui_language('zh_CN')
+    host = QWidget()
+    QVBoxLayout(host).addWidget(recorder := ShortcutRecorder({'type': 'none'}, platform='macos'))
+    qtbot.addWidget(host)
+    host.resize(320, 200)
+    host.show()
+    qtbot.waitExposed(host)
+    message = recorder.findChild(QLabel, 'shortcutRecorderMessage')
+    assert message.isHidden()
+    recorder.start_recording()
+    assert message.isVisible()
+    assert message.maximumHeight() < 5                     # starts closed, then grows
+    qtbot.waitUntil(lambda: message.maximumHeight() == motion.QWIDGETSIZE_MAX, timeout=2000)
+    assert message.height() > 10
+    recorder._capture.cancel_recording()
+    assert message.isVisible()                             # shrinks first…
+    qtbot.waitUntil(message.isHidden, timeout=2000)         # …then goes
+    assert message.maximumHeight() == motion.QWIDGETSIZE_MAX
+
+
+def test_record_media_key_says_what_it_really_is(qtbot, ui_language):
+    from controller_config.actions import CONSUMER_USAGE_LABELS, CONSUMER_USAGE_NOTES
+    ui_language('en_US')
+    assert translate_ui_text(CONSUMER_USAGE_LABELS[0xB2]) == 'Remote Record key'
+    assert '录屏' in CONSUMER_USAGE_NOTES[0xB2]
+    assert 'screen' in translate_ui_text(CONSUMER_USAGE_NOTES[0xB2])

@@ -89,6 +89,11 @@ if sys.platform == "darwin":
         )
 
 
+
+FIRMWARE_LACKS_BLE_CONFIG = "设备固件尚未提供蓝牙配置服务，请先通过 USB 更新固件"
+# Channel errors that carry the next step; shown as the connection message.
+ACTIONABLE_CHANNEL_ERRORS = frozenset({FIRMWARE_LACKS_BLE_CONFIG})
+
 class SharedMacCentral:
     """A-07: one CBCentralManager for the process lifetime.
 
@@ -280,7 +285,7 @@ class BleChannel(QObject):
     @Slot()
     def _on_services_discovered(self) -> None:
         if SERVICE_UUID not in self._controller.services():
-            self._fail("设备固件尚未提供蓝牙配置服务，请先通过 USB 更新固件")
+            self._fail(FIRMWARE_LACKS_BLE_CONFIG)
             return
         service = self._controller.createServiceObject(SERVICE_UUID, self)
         if service is None:
@@ -512,7 +517,7 @@ class BleWorker(SerialWorker):
         if info is None:
             self.failure.emit(
                 BootstrapKind.READ_FAILED,
-                "找不到这台蓝牙设备",
+                "找不到这台蓝牙设备，请确认已在系统蓝牙设置中配对，再重新扫描",
                 "请确认设备已在系统蓝牙设置中配对并重新扫描。",
             )
             return
@@ -612,9 +617,11 @@ class BleWorker(SerialWorker):
             if retryable:
                 self.disconnected.emit(detail)
             else:
+                # A failure that already says what to do is the message itself, not
+                # only a line under 连接详情 (-27-03 第三节第 6 条).
                 self.failure.emit(
                     BootstrapKind.READ_FAILED,
-                    "无法建立蓝牙配置连接",
+                    detail if detail in ACTIONABLE_CHANNEL_ERRORS else "无法建立蓝牙配置连接",
                     detail,
                 )
             return

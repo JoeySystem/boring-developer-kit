@@ -274,6 +274,26 @@ class LinkOverlay(QWidget):
         self.frames += 1
         self.dots_drawn += dots
 
+    def _device_wash(self) -> QPixmap:
+        """The grey wash in the device's own outline: the device drawn once, then
+        every pixel it covers recoloured MODE_BACKGROUND at 62%."""
+        device = self._stage.device
+        ratio = device.devicePixelRatioF()
+        key = (device.width(), device.height(), ratio)
+        if getattr(self, "_wash_key", None) != key:
+            wash = QPixmap(max(1, math.ceil(device.width() * ratio)), max(1, math.ceil(device.height() * ratio)))
+            wash.setDevicePixelRatio(ratio)
+            wash.fill(Qt.GlobalColor.transparent)
+            device.render_plain(wash)
+            colour = QColor(tokens.MODE_BACKGROUND)
+            colour.setAlphaF(0.62)
+            painter = QPainter(wash)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+            painter.fillRect(QRectF(0, 0, device.width(), device.height()), colour)
+            painter.end()
+            self._wash, self._wash_key = wash, key
+        return self._wash
+
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
         link = self._stage.link()
         if link is None:
@@ -293,17 +313,20 @@ class LinkOverlay(QWidget):
                 painter.setClipRect(QRectF(0, top, self.width(), self.height() - top))
                 painter.drawPixmap(self._stage.device.geometry().topLeft(), before)
                 painter.restore()
-        painter.translate(origin)
-        painter.scale(scale, scale)
-        device = self._stage.device_page_rect()
-        wash = QColor(tokens.MODE_BACKGROUND)
         if link.kind == "in":
             # The device is lit already; until the sheet melts past a part, it stays grey.
-            top = revealed_from(progress, span)
-            if top > device.top():
-                wash.setAlphaF(0.62)
-                painter.fillRect(QRectF(device.left(), device.top(), device.width(),
-                                        min(device.height(), top - device.top())), wash)
+            # Only the device itself greys: a square wash darkened the floor around it into
+            # a black box while reconnecting.
+            top = origin.y() + revealed_from(progress, span) * scale
+            geometry = self._stage.device.geometry()
+            if top > geometry.top():
+                painter.save()
+                painter.setClipRect(QRectF(geometry.left(), geometry.top(), geometry.width(),
+                                           min(geometry.height(), top - geometry.top())))
+                painter.drawPixmap(geometry.topLeft(), self._device_wash())
+                painter.restore()
+        painter.translate(origin)
+        painter.scale(scale, scale)
         # Going out, the device greys where the sheet has passed over it.
         if not self._stage.sweep_shown():
             self.count(paint_sweep(painter, progress, span))

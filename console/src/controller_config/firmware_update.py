@@ -234,6 +234,10 @@ class FirmwareStatus:
     target_partition: str = ""
     rollback_pending: bool | None = None
     reboot_pending: bool | None = None
+    # Why the device has not confirmed the new image yet (firmware stability
+    # item 4: health_dwell, not_approved, usb_not_mounted, safe_mode, none).
+    confirm_wait_reason: str = ""
+    confirm_wait_stuck: bool | None = None
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "FirmwareStatus":
@@ -243,6 +247,7 @@ class FirmwareStatus:
             raise FirmwarePackageError("设备返回的 FW_STATUS 结构无效")
         received = update.get("received_size", 0)
         expected = update.get("expected_size")
+        wait = update.get("confirm_wait") if isinstance(update.get("confirm_wait"), dict) else {}
         if not _is_non_negative_int(received):
             raise FirmwarePackageError("FW_STATUS received_size 无效")
         if expected is not None and not _is_non_negative_int(expected):
@@ -262,7 +267,24 @@ class FirmwareStatus:
             reboot_pending=update.get("reboot_pending")
             if isinstance(update.get("reboot_pending"), bool)
             else None,
+            confirm_wait_reason=str(wait.get("reason", "")),
+            confirm_wait_stuck=wait.get("stuck") if isinstance(wait.get("stuck"), bool) else None,
         )
+
+    def summary(self) -> str:
+        """One line for 详情: what the device last said about the update."""
+        parts = [
+            f"state={self.state}",
+            f"running_version={self.running_version or '—'}",
+            f"running_partition={self.running_partition or '—'}",
+            f"rollback_pending={self.rollback_pending}",
+            f"reboot_pending={self.reboot_pending}",
+        ]
+        if self.confirm_wait_reason:
+            parts.append(f"confirm_wait={self.confirm_wait_reason}")
+        if self.confirm_wait_stuck:
+            parts.append("stuck=True")
+        return "FW_STATUS " + " ".join(parts)
 
     def matches(self, package: FirmwarePackage) -> bool:
         return (

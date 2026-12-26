@@ -98,7 +98,7 @@ def test_a07_full_scans_back_off_to_five_seconds(recovery, monkeypatch) -> None:
 
 
 def test_sh005_mac_looks_for_bluetooth_every_second(recovery, monkeypatch) -> None:
-    # SH-005: the shared CBCentralManager makes a full scan cheap on macOS.
+    # support case: the shared CBCentralManager makes a full scan cheap on macOS.
     monkeypatch.setattr(ConnectionController, "RECONNECT_FULL_SCAN_DELAYS_MS",
                         full_scan_delays_ms("darwin"))
     view_model, gateway, scans, _connections = recovery

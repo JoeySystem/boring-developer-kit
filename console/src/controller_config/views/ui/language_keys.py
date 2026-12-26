@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QHBoxLayout, QPushButton, QSizePolicy, QWidget
 
 from controller_config.i18n import SKIP_TRANSLATION_PROPERTY
 from controller_config.style import tokens
+from controller_config.views.ui.focus_ring import paint_focus_ring
 
 MIN_KEY_HEIGHT = 64
 DOT_COVER = 0.72      # dot radius at full size, × pitch: just over half the diagonal, so the dots close up
@@ -110,6 +111,8 @@ class LanguageKey(QPushButton):
             self._paint_dots(painter, rect, origin, level, cream)
             painter.restore()
         self._paint_text(painter, rect, level)
+        if self.hasFocus():
+            paint_focus_ring(painter, rect, tokens.LANGUAGE_KEY_RADIUS)
 
     @staticmethod
     def _paint_dots(painter: QPainter, rect: QRectF, origin: QPointF, level: float, cream: QColor) -> None:

@@ -25,7 +25,7 @@ def test_select_and_save_another_profile_keeps_device_active(session, monkeypatc
     assert stage.state().viewed == screens.index(("normal", second))
     assert stage.bar.state().profile_name == vm.draft.profile(second)["name"]
     assert not stage.bar.state().profile_active
-    assert stage.bar.enable.isVisible()   # 启用到设备 writes the new set and everything unsaved
+    assert stage.bar.enable.isVisible()   # 启用到设备 writes the new set now
     assert not any(command.name in {"VALIDATE_CONFIG", "SET_CONFIG"} for command in gateway.commands)
 
     window._select_physical_control("key.9")
@@ -47,8 +47,8 @@ def test_explicit_enable_reviews_all_changes_and_waits_for_readback(session, mon
         answer_warnings(scope, lambda _parent, title, body, *_args: confirmations.append((title, body)) or QMessageBox.Yes)
         window._enable_profile(second)
     assert confirmations[0][0] == "让设备改用“会议方案”这一套？"
-    assert "会议方案" in confirmations[0][1] and "同时保存" in confirmations[0][1]
-    assert "新增配置方案" in confirmations[0][1]
+    assert "会议方案" in confirmations[0][1]
+    assert "同时保存" not in confirmations[0][1]   # everything is written by itself anyway
     validate = gateway.commands[-1]
     assert validate.name == "VALIDATE_CONFIG"
     assert validate.payload["config"]["active_profile"] == second
@@ -72,7 +72,7 @@ def test_saving_another_profile_does_not_claim_it_is_running(session):
     window, vm, gateway, snapshot, _ = session
     second = vm.create_profile()
     window._activate_profile(second)
-    window._prepare_device_write(confirm_after_validation=True)
+    window._write_now()
     validate = gateway.commands[-1]
     assert validate.name == "VALIDATE_CONFIG"
     assert validate.payload["config"]["active_profile"] == snapshot.active_profile_id

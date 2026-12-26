@@ -312,7 +312,7 @@ class OnboardingDialog(Dialog):
         dots_layout.setContentsMargins(0, 0, 0, 0)
         dots_layout.setSpacing(0)
         self._dots = []
-        for i in range(7):
+        for i in range(len(ONBOARDING_STEPS)):
             button = QPushButton("●", objectName=f"guideStep{i}")
             button.setProperty("progress", True)
             button.setFixedSize(24, 28)
@@ -369,11 +369,11 @@ class OnboardingDialog(Dialog):
         self._render_text()
 
     def goto_step(self, index: int) -> None:
-        self._step_index = max(0, min(6, index))
+        self._step_index = max(0, min(len(ONBOARDING_STEPS) - 1, index))
         self._render_step()
 
     def next_step(self) -> None:
-        if self._step_index == 6:
+        if self._step_index == len(ONBOARDING_STEPS) - 1:
             self.open_step_page()
         else:
             self.goto_step(self._step_index + 1)
@@ -576,7 +576,7 @@ class OnboardingDialog(Dialog):
         replay = dialog.add_button(
             self.tr_pair(
                 ("从头再看", "Start over")
-                if self._step_index == 6
+                if self._step_index == len(ONBOARDING_STEPS) - 1
                 else ("重播示范", "Replay demo")
             ),
             "secondary",
@@ -585,7 +585,7 @@ class OnboardingDialog(Dialog):
             lambda: (
                 dialog.accept(),
                 self.goto_step(0)
-                if self._step_index == 6
+                if self._step_index == len(ONBOARDING_STEPS) - 1
                 else self.player.load(self.active_step.clip, autoplay=True),
             )
         )

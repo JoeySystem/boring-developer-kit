@@ -1,5 +1,5 @@
 """Shared progressive disclosure for observable voice-input failures."""
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
 
 from controller_config.i18n import set_translatable_accessible_name
@@ -29,7 +29,7 @@ class VoiceRecoveryPanel(QWidget):
         self.toggle.setProperty("controls", options_name)
         self.toggle.setProperty("expanded", False)
         set_translatable_accessible_name(self.toggle, "展开失败结果")
-        layout.addWidget(self.toggle)
+        layout.addWidget(self.toggle, alignment=Qt.AlignmentFlag.AlignLeft)  # as wide as its text
         self.options = QWidget(objectName=options_name)
         options_layout = QVBoxLayout(self.options)
         options_layout.setContentsMargins(0, 0, 0, 0)
@@ -40,7 +40,7 @@ class VoiceRecoveryPanel(QWidget):
             button.clicked.connect(
                 lambda _=False, key=reason: self.outcome_selected.emit(key)
             )
-            options_layout.addWidget(button)
+            options_layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignLeft)
             self.buttons[reason] = button
         self.options.hide()
         self.toggle.toggled.connect(self._toggle)

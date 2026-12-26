@@ -55,7 +55,7 @@ def test_dot_download_confirm_transfer_reconnect_and_clear(qtbot, contract, monk
     source.download_completed.emit(bundle)
     window._firmware_page.confirm_downloaded_remote_firmware()
     assert vm.firmware_update.state is FirmwareUpdateState.PACKAGE_READY
-    assert window.findChild(QPushButton, 'startFirmwareUpdate').text() == window._language_manager.translate('安装最新版固件…')
+    assert window.findChild(QPushButton, 'startFirmwareUpdate').text() == window._language_manager.translate('安装最新版固件')
     assert not any(c.name.startswith('FW_') for c in gateway.commands)
 
     # Cancelling the automatic confirmation leaves one clear retry action.

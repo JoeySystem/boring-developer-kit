@@ -47,9 +47,9 @@ class StepNumber(QWidget):
         painter.drawEllipse(QRectF(self.rect()))
         font = QFont()
         font.setFamilies([name.strip().strip('"') for name in tokens.FONT_FAMILY.split(",")])
-        # Points, so 10.5 px stays 10.5 px; logical DPI is 72 on macOS, 96 on Windows.
+        # Points, so 11 px stays 11 px; logical DPI is 72 on macOS, 96 on Windows.
         font.setPointSizeF(tokens.FONT_PROMPT_STEP * 72.0 / max(1, self.logicalDpiY()))
-        font.setWeight(QFont.Weight.Bold)
+        font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
         painter.setPen(QColor(tokens.WHITE if self._current else tokens.PROMPT_STEP_TEXT))
         painter.drawText(QRectF(self.rect()), Qt.AlignmentFlag.AlignCenter, str(self._number))

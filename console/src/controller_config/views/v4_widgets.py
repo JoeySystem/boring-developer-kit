@@ -39,13 +39,15 @@ class V4Card(QFrame):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        focus = self._role == "focus"
+        # Every role looks the same now: the one card background plus the thin outline
+        # (design decision: 卡片只留一种底色; 卡片层次 = 底色差一级＋细线). The focus card had no
+        # outline and a brighter fill; with the fill merged it would vanish into the window.
         body = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        colour = V4_TOKENS["focus"] if focus else tokens.SURFACE_WIDGET if self._role == "widget" else V4_TOKENS["baseDark"]
-        painter.setBrush(QColor(colour))
+        # Every role has the one card background; roles differ only in outline.
+        painter.setBrush(QColor(tokens.SURFACE_CARD))
         edge = QColor(V4_TOKENS["information"])
         edge.setAlpha(16)
-        painter.setPen(Qt.PenStyle.NoPen if focus else QPen(edge, 1))
+        painter.setPen(QPen(edge, 1))
         painter.drawRoundedRect(body, V4_RADIUS, V4_RADIUS)
         clip = QPainterPath()
         clip.addRoundedRect(body.adjusted(1, 1, -1, -1), V4_RADIUS - 1, V4_RADIUS - 1)
@@ -76,7 +78,7 @@ class V4Card(QFrame):
                 self._dot_layer = layer
                 self._dot_layer_size = layer_size
             painter.drawPixmap(0, 0, self._dot_layer)
-        painter.setPen(QPen(QColor(255, 255, 255, 46 if focus else 31), 1))
+        painter.setPen(QPen(QColor(255, 255, 255, 31), 1))
         painter.drawLine(body.left() + V4_RADIUS, body.top() + 1, body.right() - V4_RADIUS, body.top() + 1)
 
 

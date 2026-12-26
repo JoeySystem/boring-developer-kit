@@ -364,7 +364,7 @@ def test_firmware_page_offers_one_install_action_and_confirms_after_download(
 
     qtbot.waitUntil(lambda: window.findChild(QPushButton, "installRemoteFirmware") is not None)
     install = window.findChild(QPushButton, "installRemoteFirmware")
-    assert install is not None and install.text() == "安装最新版固件…"
+    assert install is not None and install.text() == "下载最新版固件"
     assert window.findChild(QPushButton, "checkRemoteFirmware") is None
     install.click()
     source.download_progress.emit(512, 1024)
@@ -373,13 +373,20 @@ def test_firmware_page_offers_one_install_action_and_confirms_after_download(
 
     def cancel_install(info) -> str:
         assert set(info["buttons"].values()) == {"安装官方固件", "取消"}
+        # Installing official firmware is the orange primary on the right
+        # and the Return key; 取消 is the outlined one on the left.
+        install, cancel = (info["dialog"].findChild(QPushButton, f"choice_{key}") for key in ("install", "cancel"))
+        assert install.property("boringButton") == "primary" and install.isDefault()
+        assert cancel.property("boringButton") == "secondary" and not cancel.isDefault()
+        row = info["dialog"]._shell_buttons
+        assert row.indexOf(cancel) < row.indexOf(install)
         return "cancel"
 
     answer_dialogs(monkeypatch, cancel_install)
     source.download_completed.emit(bundle)
     window._firmware_page.confirm_downloaded_remote_firmware()
     install = window.findChild(QPushButton, "startFirmwareUpdate")
-    assert install is not None and install.text() == "安装最新版固件…"
+    assert install is not None and install.text() == "安装最新版固件"
     assert not window.findChild(QPushButton, "firmwarePackageToggle").isChecked()
     assert window.findChild(QFrame, "firmwarePackageCard").isHidden()
     assert not any(command.name.startswith("FW_") for command in gateway.commands)
@@ -422,7 +429,7 @@ def test_remote_install_waits_for_usb_after_bluetooth_download(qtbot, contract, 
         port_name="/dev/cu.usbmodem-test",
     ))
     window._firmware_page.confirm_downloaded_remote_firmware()
-    assert window.findChild(QPushButton, "startFirmwareUpdate").text() == "安装最新版固件…"
+    assert window.findChild(QPushButton, "startFirmwareUpdate").text() == "安装最新版固件"
     assert window.findChild(QPushButton, "startFirmwareUpdate").isEnabled()
     assert view_model.firmware_update.package is downloaded_package
     assert not any(command.name.startswith("FW_") for command in gateway.commands)

@@ -61,14 +61,22 @@ BLUETOOTH_TEXT = {
 PERMISSION_POLL_MS = 2000  # only right after "去允许"; otherwise it rechecks on coming back
 
 
-def status_line(availability: str, lights: int, accessibility: str) -> str:
-    """The one status line (Chinese source; the text catalog translates it)."""
+def working_text(keys) -> str:
+    """"工作中 · 亮着 2 颗灯，共 6 颗": how many of the shared lights this app's
+    conversations hold right now (one per conversation).
+    a count, not key numbers, which read like a fixed share and grow long."""
+    return f"工作中 · 亮着 {len(keys)} 颗灯，共 {hub_codes.SLOTS} 颗"
+
+
+def status_line(availability: str, keys, accessibility: str) -> str:
+    """The one status line (Chinese source; the text catalog translates it).
+    `keys`: the device keys whose lights show a conversation (link.light_keys)."""
     if availability != link_codes.ACTIVE:
         return STATUS_TEXT.get(availability, STATUS_TEXT[link_codes.APP_NOT_RUNNING])
     needs_access = accessibility == perm.NOT_TRUSTED
-    if lights <= 0:
+    if not keys:
         return ACTIVE_NO_LIGHTS_NEEDS_ACCESSIBILITY if needs_access else ACTIVE_NO_LIGHTS
-    text = f"工作中，占用 {lights} 颗灯"
+    text = working_text(keys)
     return f"{text}；需要辅助功能权限才能按灯跳到对话" if needs_access else text
 
 
@@ -155,7 +163,7 @@ class DoubaoLinkSettings(QFrame):
     def refresh(self) -> None:
         link = self.link
         access = self.watcher.status(perm.ACCESSIBILITY)
-        set_translatable_text(self.status, status_line(link.availability, link.lights_in_use, access))
+        set_translatable_text(self.status, status_line(link.availability, link.light_keys, access))
         availability = link.availability
         fault = availability == link_codes.FAULT
         trouble = fault or availability in (link_codes.DEVICE_BUSY, link_codes.SOURCE_BROKEN)

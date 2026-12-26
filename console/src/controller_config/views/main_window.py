@@ -30,6 +30,7 @@ from PySide6.QtGui import (
     QActionGroup,
     QCloseEvent,
     QColor,
+    QFontMetricsF,
     QIcon,
     QPainter,
     QPainterPath,
@@ -38,6 +39,9 @@ from PySide6.QtGui import (
     QKeySequence,
     QShortcut,
 )
+from controller_config.views.ui.menu import Menu
+from controller_config.views.ui.focus_ring import paint_focus_ring
+from controller_config.views.ui.home_key import HomeButton
 from controller_config.views.ui import motion, notice
 from controller_config.voice_presets import DEFAULT_VOICE_USAGE
 from controller_config.views.name_validator import NameLengthValidator
@@ -74,10 +78,10 @@ from shiboken6 import isValid
 
 from controller_config.actions import describe_action, is_voice_input_action, mapping_display_name
 from controller_config import __version__
-from controller_config import desktop_permissions
+from controller_config import desktop_permissions, profile_labels
 from controller_config.accessibility import system_reduces_motion
 from controller_config.app_release_summary import load_app_release_summary
-from controller_config.drafts import reorder_visible
+from controller_config.drafts import CONSOLE_MAX_PROFILES, NO_ROOM_FOR_PROFILE, LocalDraft, reorder_visible
 from controller_config.official_controls import (
     MATRIX12_CODEX_KEY_NAMES,
 )
@@ -89,8 +93,9 @@ from controller_config.appearance import (
     position_native_window_controls,
     refresh_native_window_controls,
     set_macos_window_backdrop,
+    style_windows_title_bar,
     title_bar_double_click_action,
-    V4_RADIUS,
+    uses_system_window_frame,
     V4_STYLE,
     V4_TOKENS,
 )
@@ -108,10 +113,10 @@ from controller_config.views.ui.page_motion import (
 from controller_config.views.mode_motion import Link
 from controller_config.views.other_action_dialog import OtherActionContext, OtherActionDialog
 from controller_config.views.mode_page import (
-    BarState, KnobRow, ModeBottomBar, ModeCard, ModeKeyGlyph, ModeKeySwatch, ModeStage, OverviewScreen, PurposeSegment,
+    BarState, KnobRow, ModeBottomBar, ModeCard, ModeKeyGlyph, ModeKeySwatch, ModeOverview, ModeStage, OverviewScreen,
+    PurposeSegment,
     QuotaProvider, QuotaWindow, StageState, StageText,
 )
-from controller_config.save_banner_state import SaveBannerKind
 from controller_config.views.pages.prompts import PromptsPage
 from controller_config.views.pages.lighting import (  # noqa: F401 - levels re-exported for tests
     POWER_V2_HAPTIC_LEVELS,
@@ -135,6 +140,7 @@ from controller_config.views.settings_wall import (
     SettingsWall,
     StateLine,
     WallTile,
+    WorkBuddyTile,
     note_label,
     pill_button,
     rule as wall_rule,
@@ -145,11 +151,13 @@ from controller_config.views.settings_wall import (
     wide_tile,
 )
 from controller_config.views.connection_terminal import ConnectionTerminal
+from controller_config.views.connection_progress import REST_STATES as CONNECTION_REST_STATES
 from controller_config.views.connection_progress import ConnectionProgress
 from controller_config.codex_agent_focus import AGENT_CLIENT_KEY, installed_agent_clients
 from controller_config.background_helper import PromptBackgroundController
-from controller_config.build_identity import BuildIdentity, load_build_identity
+from controller_config.build_identity import BuildIdentity, load_build_identity, translated_display_name
 from controller_config.firmware_update import FirmwareUpdateState
+from controller_config.firmware_release import firmware_version_label
 from controller_config.i18n import (
     ENGLISH,
     JAPANESE,
@@ -177,11 +185,14 @@ from controller_config.profile_templates import (
     is_other_platform_profile,
 )
 from controller_config.protocol.framing import canonical_json_bytes
+from controller_config.autosave import AutosaveState
 from controller_config.transactions import ConfigTransactionState
+from controller_config.viewmodels.desktop_agents import offer_codex_lights, workbuddy_supported_here
 from controller_config.viewmodels.main import MainViewModel
 from controller_config.views.action_editor import ActionEditor
 from controller_config.views.voice_guide import VoiceSetupDialog
 from controller_config.views.global_voice import GlobalVoiceDialog
+from controller_config.views.key8_voice_banner import Key8VoiceBanner
 from controller_config.voice_setup import (
     voice_mapping, save_voice_trial, voice_trial, voice_draft_is_scoped,
     voice_trial_state, confirmed_voice_choice, save_confirmed_voice_choice,
@@ -237,12 +248,11 @@ _LANGUAGE_GLYPHS = {SIMPLIFIED_CHINESE: "文", ENGLISH: "A", JAPANESE: "あ"}  #
 def _translated_application_display_name(
     build_identity: BuildIdentity, language_manager: LanguageManager
 ) -> str:
-    name = language_manager.translate("BORING 控制台")
-    if not build_identity.allows_official_updates:
-        name = "BORING Console Community"
-    if build_identity.is_dev_build:
-        name = f"{name} {language_manager.translate('开发版')}"
-    return name
+    return translated_display_name(
+        language_manager.translate,
+        official=build_identity.runtime_origin == "official",
+        dev_build=build_identity.is_dev_build,
+    )
 
 
 # The old stylesheet layers live in style/sheets.py now (step 3c). APP_STYLE
@@ -429,8 +439,10 @@ class _TopNavigationButton(QPushButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        if self.property("desktopUpdateState"):
-            # Downloading shows the ring before the name, not a filled tab (进度条点阵样式 v1).
+        if self.property("desktopUpdateState") not in {None, "", "downloading"}:
+            # 有新版本 (and the steps after downloading) fill the tab orange; while it
+            # downloads the tab stays as it is with the smallest ring before the name
+            # (进度条点阵样式 v1).
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(V4_TOKENS["control"]))
             painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
@@ -442,18 +454,8 @@ class _TopNavigationButton(QPushButton):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(*tokens.FIRMWARE_TRACK))
             painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-        if (
-            self.property("active") is not True
-            and option.state & QStyle.StateFlag.State_HasFocus
-        ):
-            focus_rect = rect.adjusted(1.0, 1.0, -1.0, -1.0)
-            painter.setPen(QPen(QColor(*tokens.FIRMWARE_TRACK_EDGE), 2.0))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(
-                focus_rect,
-                focus_rect.height() / 2,
-                focus_rect.height() / 2,
-            )
+        if self.hasFocus():  # the orange ring, also on the tab just clicked
+            paint_focus_ring(painter, rect, rect.height() / 2)
         painter.end()
         option.text = option.text.replace("&", "&&")
         option.rect = option.rect.adjusted(self._ring_room(), 0, 0, 0)
@@ -471,10 +473,13 @@ class _DottedRoot(QWidget):
 
     _RESIZE_MARGIN = 8
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args, edge_resize: bool = True, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        self.setMouseTracking(True)
-        self._corner_radius = float(V4_RADIUS)
+        # A frameless window resizes from the root's own edges; a framed
+        # one (Windows) has the system's resize border outside them.
+        self._edge_resize = edge_resize
+        self.setMouseTracking(edge_resize)
+        self._corner_radius = float(tokens.RADIUS_WINDOW)
 
     def set_corner_radius(self, radius: float) -> None:
         if radius != self._corner_radius:
@@ -483,6 +488,8 @@ class _DottedRoot(QWidget):
 
     def _resize_edges(self, position) -> Qt.Edge:
         edges = Qt.Edge(0)
+        if not self._edge_resize:
+            return edges
         if position.x() <= self._RESIZE_MARGIN:
             edges |= Qt.Edge.LeftEdge
         elif position.x() >= self.width() - self._RESIZE_MARGIN:
@@ -556,17 +563,25 @@ class _WindowChrome(QFrame):
     """Top strip of the console window.
 
     On macOS the system draws the close/minimize/zoom buttons over this strip,
-    so it only reserves their space. Elsewhere the window is frameless and the
-    strip draws its own three controls.
+    so it only reserves their space. On Windows the system title bar sits
+    above it with its own buttons, so it is only a little air
+    above the tabs. Elsewhere the window is frameless and the strip draws its
+    own three controls.
     """
 
-    def __init__(self, window: QMainWindow, *, native_controls: bool = False) -> None:
+    SYSTEM_FRAME_HEIGHT = 10
+
+    def __init__(
+        self, window: QMainWindow, *, native_controls: bool = False, system_frame: bool = False
+    ) -> None:
         super().__init__(objectName="windowChrome")
         self._window = window
         self._native_controls = native_controls
-        self.setFixedHeight(28)
+        self.setFixedHeight(self.SYSTEM_FRAME_HEIGHT if system_frame else 28)
         layout = QHBoxLayout(self)
-        if native_controls:
+        if system_frame:
+            layout.setContentsMargins(0, 0, 0, 0)
+        elif native_controls:
             # Keep the title on the same line as the system buttons, which sit
             # lower than the strip's own centre to clear the window corner.
             top = int(2 * NATIVE_WINDOW_CONTROLS_CENTER[1]) - self.height()
@@ -580,7 +595,7 @@ class _WindowChrome(QFrame):
         controls_layout = QHBoxLayout(controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
         controls_layout.setSpacing(7)
-        drawn_controls = () if native_controls else (
+        drawn_controls = () if native_controls or system_frame else (
             ("close", "关闭窗口", window.close),
             ("minimize", "最小化窗口", window.showMinimized),
             ("zoom", "缩放窗口", self._toggle_maximized),
@@ -593,7 +608,8 @@ class _WindowChrome(QFrame):
             button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             button.clicked.connect(callback)
             controls_layout.addWidget(button)
-        layout.addWidget(controls)
+        if not system_frame:
+            layout.addWidget(controls)
         # 顶条 v1 定稿：圆钮这一条保留，上面的“BORING CONSOLE”小字删掉。
         layout.addStretch(1)
 
@@ -677,25 +693,6 @@ def _wall_workspace(object_name: str) -> QWidget:
     workspace.setStyleSheet(WALL_STYLE)
     return workspace
 
-class _CollapseWhenEmpty(QObject):
-    """Hides `area` while none of `rows` is shown, and shows it again when one is."""
-
-    def __init__(self, area: QWidget, rows: tuple[QWidget, ...]) -> None:
-        super().__init__(area)
-        self._area, self._rows = area, rows
-        for row in rows:
-            row.installEventFilter(self)
-        self._sync()
-
-    def eventFilter(self, _watched, event) -> bool:  # noqa: N802 - Qt virtual method
-        if event.type() in {QEvent.Type.ShowToParent, QEvent.Type.HideToParent}:
-            self._sync()
-        return False
-
-    def _sync(self) -> None:
-        self._area.setVisible(any(not row.isHidden() for row in self._rows))
-
-
 class MainWindow(QMainWindow):
     def __init__(
         self,
@@ -759,7 +756,6 @@ class MainWindow(QMainWindow):
         self._voice_setup_dialog = None
         self._selected_control_id: str | None = None
         self._editing_profile_id: int | None = None
-        self._mode_saved_at = -1e9          # when the last write was read back ("已保存" for a few seconds)
         self._mode_seen_connected: bool | None = None   # the Mode page's last known connection
         self._mode_link: Link | None = None  # the connect / disconnect animation now running (06)
         self._mode_overview_open = False    # 全部方案 stays open across page rebuilds
@@ -767,7 +763,6 @@ class MainWindow(QMainWindow):
         self._mode_keep_timer.setSingleShot(True)
         self._mode_keep_timer.setInterval(MODE_OFFLINE_KEEP_MS)
         self._mode_keep_timer.timeout.connect(self._mode_keep_offline_edit)
-        self._mode_last_write_state = None
         self._configuration_mode: str | None = None
         self._configuration_identity: tuple[str, str] | None = None
         self._mode_control_selection: dict[str, str | None] = {}
@@ -798,17 +793,26 @@ class MainWindow(QMainWindow):
         # design decision: 最小和默认打开都是 960×640（design decision 按这个尺寸量每一页）。
         self.setMinimumSize(MINIMUM_WINDOW_WIDTH, MINIMUM_WINDOW_HEIGHT)
         self.resize(MINIMUM_WINDOW_WIDTH, MINIMUM_WINDOW_HEIGHT)
-        # macOS keeps the system title-bar buttons; other platforms need a
-        # frameless window for per-pixel translucency and draw their own.
+        # macOS keeps the system title-bar buttons over the console's own
+        # strip; Windows keeps its whole title bar and frame;
+        # other platforms need a frameless window for per-pixel translucency
+        # and draw their own.
         self._native_window_controls = enable_native_window_controls(self)
-        if not self._native_window_controls:
+        self._system_window_frame = (
+            not self._native_window_controls and uses_system_window_frame()
+        )
+        if not self._native_window_controls and not self._system_window_frame:
             self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        # A framed Windows window cannot be per-pixel translucent; it has
+        # neither glass nor rounded corners of its own to show through.
+        self.setAttribute(
+            Qt.WidgetAttribute.WA_TranslucentBackground, not self._system_window_frame
+        )
         self.setAutoFillBackground(False)
         self.setStyleSheet(application_stylesheet())
         self._build_application_menu()
 
-        root = _DottedRoot(objectName="root")
+        root = _DottedRoot(objectName="root", edge_resize=not self._system_window_frame)
         root.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         if self._native_window_controls:
             root.setAttribute(
@@ -820,11 +824,14 @@ class MainWindow(QMainWindow):
         root_layout.setSpacing(0)
 
         console_frame = QFrame(objectName="consoleFrame")
+        self._console_frame = console_frame
         console_layout = QVBoxLayout(console_frame)
         console_layout.setContentsMargins(0, 0, 0, 0)
         console_layout.setSpacing(0)
         self._window_chrome = _WindowChrome(
-            self, native_controls=self._native_window_controls
+            self,
+            native_controls=self._native_window_controls,
+            system_frame=self._system_window_frame,
         )
         console_layout.addWidget(self._window_chrome)
         self._top_navigation = self._build_top_navigation()
@@ -874,6 +881,7 @@ class MainWindow(QMainWindow):
         self._connection_details.setProperty(SKIP_TRANSLATION_PROPERTY, True)
         self._connection_details.hide()
         self._connection_details_toggle.toggled.connect(self._connection_details.setVisible)
+        self._connection_details_toggle.toggled.connect(lambda _on: self._place_connection_area())
         connection_layout.addWidget(self._connection_details)
         console_layout.addWidget(self._connection_area)
 
@@ -887,6 +895,12 @@ class MainWindow(QMainWindow):
         self._content_layout.setContentsMargins(26, 8, 26, 18)
         self._content.hide()
         console_layout.addWidget(self._page_area, 1)
+        # 回到首页键 (方案 B): over the page's top left, hidden on the home page.
+        # Made before any page, so Tab reaches it right after the top navigation.
+        self._home_button = HomeButton(self._page_area)
+        self._home_button.setAccessibleName(self._language_manager.translate("回到首页"))
+        self._home_button.clicked.connect(lambda _checked=False: self._go_home())
+        self._place_home_button()
         self._calibration_page = CalibrationPage(
             self._view_model, self._language_manager, dialog_parent=self,
             settings_rail=self._settings_rail,
@@ -910,18 +924,30 @@ class MainWindow(QMainWindow):
         )
         # One-line notices float over the page's top right corner (views/ui/banner.py).
         self._banners = BannerStack(self._page_area)
-        # 灯光与反馈's save banner: one for the window, under the tabs on the
-        # right, kept while switching Settings groups (灯光页 v0.4 第 5 张).
+        # Key 8 still the old Space: offer the voice gesture once.
+        self._key8_banner = Key8VoiceBanner(
+            self._banners, self._view_model, self._onboarding_settings,
+            open_voice_setup=self._open_key8_voice_setup,
+            has_unsaved=self._mapping_editor_has_uncommitted_changes,
+        )
+        self._key8_banner.ring_changed.connect(lambda _on: self._apply_key8_ring())
+        # No 保存到设备: autosave writes 2 s after the last edit. The
+        # editors' unsaved values go into the draft through this hook first.
+        self._view_model.autosave.set_editor_hook(self._autosave_commit_editors)
+        self._view_model.default_keys_failed.connect(self._show_default_keys_failed)
+        self._view_model.default_keys_switched.connect(self._show_default_keys_switched)
+        self._autosave_closing = False       # closing waits for the write
+        self._close_without_waiting = False  # ... or the user said 不等了
+        self._autosave_close_dialog = None
+        self._autosave_close_timer = QTimer(self)
+        self._autosave_close_timer.setSingleShot(True)
+        self._autosave_close_timer.setInterval(AUTOSAVE_CLOSE_WAIT_MS)
+        self._autosave_close_timer.timeout.connect(lambda: self._finish_close_wait(give_up=True))
+        self._quit_after_write = False
+        # "没保存上" banner: one for the window, under the tabs on the right, every page.
         self._save_banner = SaveBanner(self._page_area)
         self._save_banner.hide()
-        self._save_banner.save_requested.connect(
-            lambda: self._with_preferences_editor(self._lighting_page.save_and_prepare))
-        self._save_banner.retry_requested.connect(
-            lambda: self._with_preferences_editor(self._lighting_page.save_and_prepare))
-        self._save_banner.save_draft_requested.connect(
-            lambda: self._with_preferences_editor(self._lighting_page.save))
-        self._save_banner.confirm_requested.connect(self._confirm_banner_write)
-        self._save_banner.cancel_requested.connect(self._view_model.cancel_device_write_confirmation)
+        self._save_banner.retry_requested.connect(self._view_model.autosave.retry)
         self._save_banner.details_requested.connect(self._show_save_details)
         self._save_banner.resized.connect(self._place_save_banner)
         self._save_banner.shown_changed.connect(self._place_save_banner)
@@ -935,36 +961,22 @@ class MainWindow(QMainWindow):
         )
         self._lighting_page = LightingPage(
             self._view_model, self._language_manager, window=self,
-            save_banner=self._save_banner,
             settings_rail=self._settings_rail,
             wall_workspace=_wall_workspace,
             state_page=self._state_page,
             screen_icon_draft_for=self._screen_icon_draft_for,
             screen_glyph_drafts=self._screen_glyph_drafts,
-            prepare_device_write=self._prepare_device_write,
         )
         self._connection_progress = None
         self._connection_progress_layout = console_layout
-        self._update_notice_area = QWidget(objectName="updateNoticeArea")
-        self._update_notice_area.setMinimumHeight(44)
-        self._update_notice_area.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
-        self._update_notice_area.setStyleSheet("#updateNoticeArea QPushButton { min-height: 24px; max-height: 28px; padding: 2px 8px; }")
-        notice_layout = QHBoxLayout(self._update_notice_area)
-        notice_layout.setContentsMargins(26, 2, 26, 6)
-        notice_layout.setSpacing(16)
-        self._desktop_update_footer = QWidget(objectName="desktopUpdateFooter")
-        self._desktop_update_footer.hide()
-        notice_layout.addWidget(self._desktop_update_footer, 1)
-        self._firmware_update_footer = QWidget(objectName="firmwareUpdateFooter")
-        self._firmware_update_footer.hide()
-        notice_layout.addWidget(self._firmware_update_footer, 1)
-        console_layout.addWidget(self._update_notice_area)
-        # With no notice the strip takes no height at all (design decision: at 960×640 the page
-        # gets 524 instead of 480); a notice brings it back as before.
-        self._update_notice_watch = _CollapseWhenEmpty(
-            self._update_notice_area, (self._desktop_update_footer, self._firmware_update_footer))
+        # No update strip at the bottom of the window any more: app updates live in the Settings tab, the 设置 → 更新 "电脑软件" card
+        # and banners on the right (views/desktop_update.py); firmware in its own card.
         root_layout.addWidget(console_frame)
         self.setCentralWidget(root)
+        if self._system_window_frame:
+            # Square from the first frame on; the system rounds the window itself.
+            root.set_corner_radius(0.0)
+            console_frame.setProperty("squareCorners", True)
         self._macos_vibrancy_enabled = False
         self._showing_full_screen_look = False
         self._connection_terminal = ConnectionTerminal(self, reduce_motion=self._reduce_motion)
@@ -1000,6 +1012,8 @@ class MainWindow(QMainWindow):
         if self._native_window_controls:
             refresh_native_window_controls(self)
             position_native_window_controls(self)
+        if self._system_window_frame:
+            style_windows_title_bar(self)
         QTimer.singleShot(0, self._install_macos_vibrancy)
 
     def _watch_window_screen(self, screen) -> None:
@@ -1036,6 +1050,12 @@ class MainWindow(QMainWindow):
             QEvent.Type.WindowTitleChange,
         ):
             self._place_native_window_controls()
+        elif (
+            event.type() == QEvent.Type.ThemeChange
+            and getattr(self, "_system_window_frame", False)
+        ):
+            # Qt follows a Windows light/dark switch on the title bar; keep it dark.
+            style_windows_title_bar(self)
 
     def _place_native_window_controls(self) -> None:
         # The system puts its buttons back whenever it lays the title bar out.
@@ -1077,7 +1097,9 @@ class MainWindow(QMainWindow):
         # A full-screen window has no desktop behind its corners, so the
         # rounded window shape would only leave four black wedges.
         full_screen = self._full_screen_look()
-        radius = 0.0 if full_screen else float(V4_RADIUS)
+        # The Windows frame has the system's own corners.
+        square = full_screen or self._system_window_frame
+        radius = 0.0 if square else float(tokens.RADIUS_WINDOW)
         installed = install_macos_vibrancy(
             self,
             corner_radius=radius,
@@ -1189,6 +1211,7 @@ class MainWindow(QMainWindow):
             self._top_navigation.layout().activate()
         compact = self.width() < 820
         self._apply_compact_mode(compact)
+        self._place_connection_area()
         self._follow_full_screen_animation()
 
     def _apply_compact_mode(self, compact: bool) -> None:
@@ -1196,13 +1219,12 @@ class MainWindow(QMainWindow):
             return
         self._compact_mode = compact
         self._shell_edition.setVisible(not compact)
-        margins = (16, 8, 16, 12) if compact else (26, 8, 26, 18)
-        for host in self._page_hosts.values():
-            host.layout().setContentsMargins(*margins)
-        self._banners.set_insets(right=margins[2])
+        for key, host in self._page_hosts.items():
+            host.layout().setContentsMargins(*self._page_margins(key))
+        self._banners.set_insets(right=self._page_margins("")[2])
         self._place_save_banner()
 
-    # -- 灯光与反馈 save banner ------------------------------------------------
+    # -- autosave: the capsule's ring and the "没保存上" banner -----------------------
 
     def _save_banner_right(self) -> int:
         """Where the banner's right edge goes, in page-area coordinates.
@@ -1232,6 +1254,11 @@ class MainWindow(QMainWindow):
         banner = self._save_banner
         right = self._save_banner_right()
         top = max(0, SAVE_BANNER_TOP - self._page_area.mapTo(self, QPoint(0, 0)).y())
+        # Disconnected on the Mode page, the reconnect row floats over the top right: the
+        # banners start under it instead of covering 重新连接.
+        area = getattr(self, "_connection_area", None)
+        if area is not None and area.parentWidget() is self._page_area and not area.isHidden():
+            top = max(top, area.geometry().bottom() + 1 + 8)
         banner.place(max(0, right - banner.width()), top)
         banner.raise_()
         # Other notices queue under it while it shows.
@@ -1239,27 +1266,85 @@ class MainWindow(QMainWindow):
         self._banners.set_insets(top=top + banner.height() + 8 if banner.is_shown() else top)
 
     def _sync_save_banner(self) -> None:
-        """Unsaved lighting keeps its banner on every tab, Mode and Prompt
-        included (the designer: 页签下面那一条要保留, design decision item 6)."""
+        """The banner stays on every tab while the write has not gone through."""
         page = self._cached_preferences_page
         if page is not None and hasattr(page, "refresh_summary"):
             page.refresh_summary()
-        else:
-            self._save_banner.apply(SaveBannerKind.HIDDEN)
+        self._save_banner.apply(self._view_model.autosave.status)
         self._place_save_banner_soon()   # another page, another wall
 
-    def _with_preferences_editor(self, action) -> None:
-        page = self._cached_preferences_page
-        editor = page.findChild(PreferencesEditor) if page is not None else None
-        if editor is not None:
-            action(editor)
+    def _on_autosave_status(self, status) -> None:
+        self._device_status.set_save_status(status)
+        self._refresh_mode_bar()
+        if status.state is AutosaveState.WRITTEN:   # "已保存，去目标软件里试试" goes away by itself
+            QTimer.singleShot(int(MODE_SAVED_NOTE_SECONDS * 1000) + 50, self, self._refresh_mode_bar)
+        self._save_banner.apply(status)
+        self._place_save_banner_soon()
+        if self._autosave_closing:
+            self._continue_close_after_write(status)
 
-    def _confirm_banner_write(self) -> None:
-        """The banner's ② already asks 确认写入设备？, so no second question here."""
-        try:
-            self._view_model.confirm_device_write()
-        except ValueError as exc:
-            notice.alert(self, "无法写入设备", str(exc))
+    def _autosave_must_finish(self) -> bool:
+        """Closing now would lose an edit autosave is about to write or is writing."""
+        status = self._view_model.autosave.status
+        return (status.state is AutosaveState.WRITING
+                or (status.state is AutosaveState.PENDING and status.reason == "debounce"))
+
+    def _wait_for_autosave_then_close(self) -> None:
+        """正在保存到设备…: closes by itself once it is in the device and read back;
+        不等了, a failure or 15 s go on to the usual export / discard question."""
+        if self._autosave_closing:
+            return
+        self._autosave_closing = True
+        self._quit_after_write = (self._background_controller is not None
+                                  and self._background_controller.quitting)
+        dialog = Dialog(self, "正在保存到设备…", width=MEDIUM, close="none", object_name="autosaveCloseWait")
+        dialog.add_text("刚才的改动写进设备、读回核对好以后就关闭。", secondary=True)
+        dialog.add_button("不等了", object_name="autosaveCloseGiveUp").clicked.connect(
+            lambda: self._finish_close_wait(give_up=True))
+        self._autosave_close_dialog = dialog
+        self._autosave_close_timer.start()
+        dialog.open()
+        self._view_model.autosave.flush()
+        self._continue_close_after_write(self._view_model.autosave.status)
+
+    def _continue_close_after_write(self, status) -> None:
+        if not self._autosave_closing or self._autosave_must_finish():
+            return
+        self._finish_close_wait(give_up=status.state not in {AutosaveState.WRITTEN, AutosaveState.IDLE})
+
+    def _finish_close_wait(self, *, give_up: bool) -> None:
+        if not self._autosave_closing:
+            return
+        self._autosave_closing = False
+        self._autosave_close_timer.stop()
+        dialog, self._autosave_close_dialog = self._autosave_close_dialog, None
+        if dialog is not None and isValid(dialog):
+            dialog.done(0)
+        self._close_without_waiting = give_up
+        quit_app = self._quit_after_write and self._background_controller is not None
+        QTimer.singleShot(0, self, self._background_controller.quit_application if quit_app else self.close)
+
+    def _autosave_commit_editors(self) -> bool:
+        """Autosave's hook: move what is still in an open editor into the draft.
+        False while a shortcut is being recorded or a value is not complete: the
+        write waits for the next change."""
+        if not isValid(self):
+            return False
+        if getattr(self, "_voice_setup_dialog", None) is not None:
+            return True   # the voice guide owns this key and writes it itself
+        card = self._current_mapping_card()
+        if card is not None and any(button.is_recording for button in
+                                    card.findChildren(QPushButton, "shortcutRecordButton")):
+            return False
+        if self._mapping_editor_has_uncommitted_changes() and not self._save_mapping_editor_draft(quiet=True):
+            return False
+        page = self._cached_preferences_page
+        editor = page.findChild(PreferencesEditor) if page is not None and isValid(page) else None
+        draft = self._view_model.draft
+        if (editor is not None and draft is not None
+                and editor.values() != tuple(draft.config[key] for key in ("lighting", "haptic", "display"))):
+            return self._lighting_page.save(editor, quiet=True)
+        return True
 
     def _show_save_details(self) -> None:
         """查看原因: the reason and the actions of the write transaction card."""
@@ -1268,8 +1353,8 @@ class MainWindow(QMainWindow):
         if snapshot is None or draft is None:
             return
         base_changed = snapshot.config_result.get("generation") != draft.base_generation
-        dialog = Dialog(self, "保存到设备", width=MEDIUM, object_name="saveDetailsDialog")
-        card = self._write_transaction_card(snapshot, base_changed, show_prepare=False)
+        dialog = Dialog(self, "没保存上", width=MEDIUM, object_name="saveDetailsDialog")
+        card = self._write_transaction_card(snapshot, base_changed)
         card.layout().setContentsMargins(0, 0, 0, 0)
         for label in card.findChildren(QLabel):
             label.setWordWrap(True)
@@ -1348,6 +1433,14 @@ class MainWindow(QMainWindow):
         if self._background_controller is not None:
             login_action.toggled.connect(self._set_prompt_helper_login)
         helper_menu.addAction(login_action)
+        menu_bar = self.menuBar()
+        if not menu_bar.isNativeMenuBar():
+            # (0.3.0 on Windows): with no system menu bar to take it, this
+            # bar showed as a stray "设置" above the window. Language lives in
+            # Settings, the close-to-tray switch in the tray menu (Windows has
+            # no login start); Quit keeps its shortcut.
+            menu_bar.hide()
+            self.addAction(quit_action)
 
     def _set_prompt_helper_login(self, enabled: bool) -> None:
         if self._background_controller is None:
@@ -1380,6 +1473,7 @@ class MainWindow(QMainWindow):
         self._quit_action.setText(
             self._language_manager.translate("退出 BORING 控制台")
         )
+        self._home_button.setAccessibleName(self._language_manager.translate("回到首页"))
         self.render(self._view_model.model)
         # Retranslation changes each caption's size hint. Apply those widths
         # before an update offer changes the settings caption, otherwise the
@@ -1457,7 +1551,10 @@ class MainWindow(QMainWindow):
             self._nav_buttons[page] = button
             nav_layout.addWidget(button)
             shortcut = QShortcut(QKeySequence(f"Ctrl+{index}"), self)
-            if page == "settings":
+            if page == "overview":
+                # Ctrl/⌘+1 goes all the way home, 全部方案 and the zoom included (it did nothing there).
+                shortcut.activated.connect(lambda: self._go_home() if self._home_button.isEnabled() else None)
+            elif page == "settings":
                 shortcut.activated.connect(lambda: self._navigate("settings") if self._nav_buttons["settings"].isEnabled() else None)
             else:
                 shortcut.activated.connect(lambda button=button: button.click() if button.isEnabled() else None)
@@ -1465,6 +1562,7 @@ class MainWindow(QMainWindow):
 
         # 顶条 v1 定稿：右边只剩设备状态，装在一个小胶囊里（BORING MIST 和“当前模式”一行删掉）。
         self._device_status = DeviceStatusCapsule()
+        self._view_model.autosave.status_changed.connect(self._on_autosave_status)
         self._device_auth_summary = self._device_status.label
         device_summary = self._device_status
         right_side = QWidget(objectName="topNavigationRight")
@@ -1546,7 +1644,7 @@ class MainWindow(QMainWindow):
 
     def _settings_navigation_menu(self, point) -> None:
         button = self._nav_buttons["settings"]
-        menu = QMenu(button)
+        menu = Menu(button)
         menu.addAction(
             self._language_manager.translate("打开 Settings"),
             lambda: self._select_settings_section(self._settings_landing_section()),
@@ -1590,6 +1688,61 @@ class MainWindow(QMainWindow):
             active_page = "overview"
         for name, button in self._nav_buttons.items():
             button.set_active(name == active_page)
+        self._sync_home_button(page)
+
+    # -- 回到首页键 (方案 B) ------------------------------------------------
+
+    # Its centre, in the page area: over the settings rail's middle (26 + 50 / 2), on the
+    # settings title's row (140 from the window top in a 960×640 window).
+    HOME_BUTTON_CENTRE = QPoint(51, 50)
+    # Pages without the rail give the key its column: their content starts where the
+    # settings content does (x 96: the rail, 26 + 50, and its 20 gap). Prompt's own
+    # cards already start 30 in.
+    HOME_COLUMN_INSET = {"actions": 70, "sequences": 70, "prompts": 40}
+
+    def _page_margins(self, key: str) -> tuple[int, int, int, int]:
+        left, top, right, bottom = (16, 8, 16, 12) if self._compact_mode else (26, 8, 26, 18)
+        return left + self.HOME_COLUMN_INSET.get(key, 0), top, right, bottom
+
+    def _place_home_button(self) -> None:
+        button = self._home_button
+        button.move(self.HOME_BUTTON_CENTRE - button.rest_centre())
+        button.raise_()
+
+    def _at_home(self, page: str | None = None) -> bool:
+        """The screen the app opens on: the Mode page with the whole device (全部方案
+        closed, nothing zoomed), or the connection page while no device is read."""
+        if (page or self._view_model.page) != "overview":
+            return False
+        if self._view_model.model.snapshot is None:
+            return True
+        return not self._mode_overview_open and self._mode_zoom_target() is None
+
+    def _sync_home_button(self, page: str | None = None) -> None:
+        button = getattr(self, "_home_button", None)
+        if button is None:
+            return
+        shown = not self._at_home(page)
+        if not shown and button.hasFocus():
+            # Keep the keyboard in the navigation: the key it was on is going away.
+            self._nav_buttons["overview"].setFocus(Qt.FocusReason.OtherFocusReason)
+        button.set_shown(shown)
+        # A page built after it would cover it: back on top once the new page is in.
+        self._place_home_button()
+        QTimer.singleShot(0, self, self._place_home_button)
+
+    def _go_home(self) -> None:
+        """回到首页键 and Ctrl/⌘+1: back to the screen the app opens on."""
+        if self._view_model.page != "overview":
+            self._navigate("overview")
+            if self._view_model.page != "overview":
+                return   # stayed: unsaved edits were kept on the page
+        if self._mode_overview_open:
+            self._mode_show_overview(False)
+            self._mode_overview_open = False   # also when no Mode page is on screen to close it
+        if self._selected_control_id is not None:
+            self._close_control_editor()
+        self._sync_home_button()
 
     # -- 叠丙 page change (design decision; -12 答复第 3 件补) ---------------------------
 
@@ -1643,6 +1796,7 @@ class MainWindow(QMainWindow):
         """Banners stay on top of the change; only the page moves."""
         if self._save_banner.isVisible():
             self._save_banner.raise_()
+        self._home_button.raise_()   # it stays put while the page moves under it
         for banner in self._banners.banners() if hasattr(self._banners, "banners") else ():
             banner.raise_()
 
@@ -1706,8 +1860,20 @@ class MainWindow(QMainWindow):
         def shown(widget: QWidget) -> bool:
             return widget.isVisible() and widget.width() > 0 and widget.height() > 0
 
+        # 全部方案 stays open across page changes and the parts of the stage it covers are
+        # hidden while it is: they must not slide in over it (
+        # 0.3.0: the device, AI 额度 and the set's bar ghosted over the cards). Its own
+        # cards come in instead.
+        overviews = [overview for overview in page.findChildren(ModeOverview) if shown(overview)]
+
+        def covered(widget: QWidget) -> bool:
+            return any(overview.parentWidget().isAncestorOf(widget) and not overview.isAncestorOf(widget)
+                       for overview in overviews)
+
         named = ("modeQuota", "modeDevice", "modeBottomBar", "promptStatusBar", "settingsNavigation")
-        blocks = [widget for name in named for widget in page.findChildren(QWidget, name) if shown(widget)]
+        blocks = [widget for name in named for widget in page.findChildren(QWidget, name)
+                  if shown(widget) and not covered(widget)]
+        blocks += [card for overview in overviews for card in overview.cards if shown(card)]
         tiles = [tile for tile in page.findChildren(WallTile) if shown(tile)]
         blocks += [tile for tile in tiles
                    if not any(isinstance(parent, WallTile) for parent in MainWindow._widget_ancestors(tile, stop=page))]
@@ -1760,6 +1926,9 @@ class MainWindow(QMainWindow):
     def render(self, model: ScreenModel) -> None:
         self._render(model)
         self._sync_save_banner()
+        key8 = getattr(self, "_key8_banner", None)
+        if key8 is not None:
+            key8.refresh()
 
     def _render(self, model: ScreenModel) -> None:
         if self._view_model.page != "overview":
@@ -1773,7 +1942,8 @@ class MainWindow(QMainWindow):
             if (self._last_link_ready and not self.isActiveWindow()
                     and self._background_controller is not None):
                 self._background_controller.notify_failure(
-                    "BORING 设备已断开", "设备后台联动已暂停；请重新连接并读取配置。",
+                    translate_ui_text("BORING 设备已断开"),
+                    translate_ui_text("设备后台联动已暂停；请重新连接并读取配置。"),
                 )
             self._last_link_ready = False
         # Keep the last device-confirmed custom mapping even when the next
@@ -1812,7 +1982,7 @@ class MainWindow(QMainWindow):
             if key not in self._page_hosts:
                 host = QWidget(self._page_area)
                 layout = QVBoxLayout(host)
-                layout.setContentsMargins(*( (16, 8, 16, 12) if self._compact_mode else (26, 8, 26, 18) ))
+                layout.setContentsMargins(*self._page_margins(key))
                 self._page_hosts[key] = host
             self._content = self._page_hosts[key]
             self._content_layout = self._content.layout()
@@ -1851,7 +2021,9 @@ class MainWindow(QMainWindow):
         progress.hint.clear()
         if progress.finish_found():
             self._connection_finale_waiting = True
-            self._connection_finale_guard.start(CONNECTION_FINALE_GUARD_MS)
+            # Guard: the rest of the search round plus the found clip, with the old margin
+            # on top (design decision A1); never shorter than before.
+            self._connection_finale_guard.start(max(CONNECTION_FINALE_GUARD_MS, progress.finale_ms() + 800))
         else:
             self._connection_finale_done()
         return True
@@ -1864,6 +2036,12 @@ class MainWindow(QMainWindow):
             return  # cancelled meanwhile (failure, new attempt, window closed)
         # 中 0.26 s: the settled top view fades into the Mode page's device (动效四档).
         self._run_connection_fade(self._connection_progress, 1.0, 0.0, tokens.MOTION_MEDIUM_MS)
+
+    def _connection_rest_shown(self, model: ScreenModel) -> None:
+        """The held "no device" page came in after the search round (M-01): catch up the rest."""
+        if self._shows_connection_rest(model):
+            self._refresh_navigation(model)
+            self._refresh_device_summary(model)
 
     def _connection_clip_settled(self) -> None:
         if self._connection_finale_waiting:
@@ -1885,6 +2063,9 @@ class MainWindow(QMainWindow):
     def _set_connection_opacity(self, opacity: float) -> None:
         if self._connection_fade_effect is not None:
             self._connection_fade_effect.setOpacity(opacity)
+        progress = self._connection_progress
+        if progress is not None and self._connection_fade_target is progress:
+            progress.set_opacity(opacity)   # its clip sits behind the window, outside the effect
         # The shared Quick viewport is a window-level sibling, outside the page
         # effect. Fade its QML root too, without hiding/recreating its renderer.
         viewport = getattr(self, "_boring_mist_quick_viewport", None)
@@ -1964,7 +2145,7 @@ class MainWindow(QMainWindow):
                     and current.active_profile_id == profile_id
                     and _canonical_action(voice_mapping(current, control_id, mode).get("action", {}))
                     == _canonical_action(dialog.action)
-                    and not self._view_model.write_transaction.blocks_editing
+                    and not self._view_model.write_transaction.blocks_device_operations
                     and not self._view_model.firmware_update.blocks_editing
                     and not self._view_model.calibration.blocks_editing)
         def refresh_context(*_):
@@ -2034,42 +2215,23 @@ class MainWindow(QMainWindow):
                 self._voice_setup_pending = None
                 QTimer.singleShot(0, self, lambda: self._open_voice_setup(control, mode=mode))
 
-    def _render_content(self, model: ScreenModel) -> None:
-        self._connection_terminal.observe(model)
-        self._refresh_connection_area(model)
-        # Connecting to a device seen before keeps the page (the Mode page greys and its bar
-        # shows the steps, Prompt and Settings only the capsule; design decision). Looking for a
-        # device, or a first connection with nothing to show yet, keeps the 3D page as before.
-        connecting = (model.state is AppState.SCANNING
-                      or (model.state is AppState.CONNECTING and model.snapshot is None))
-        if connecting:
-            if self._connection_progress is None:
-                self._connection_progress = ConnectionProgress(self.centralWidget())
-                self._connection_progress.settled.connect(self._connection_clip_settled)
-                index = self._connection_progress_layout.indexOf(self._page_area)
-                self._connection_progress_layout.insertWidget(index, self._connection_progress, 1)
-            self._page_area.hide()
-            self._connection_progress.observe(model.state)
-            self._connection_progress.show()
-            self._refresh_device_summary(model)
-            return  # Keep editors and scroll positions intact during the handshake.
-        if self._connection_progress is not None:
-            self._connection_progress.hide()
-        self._page_area.show()
-        if model.state is AppState.CONNECTING:
-            # The page stays as it is (editors, scroll positions, unsaved words): only the
-            # Mode page greys and its bar follows the steps; elsewhere just the capsule.
-            for stage in self._content.findChildren(ModeStage):
-                self._fill_mode_stage(stage, model.snapshot, model.state, labels=False)
-            self._refresh_device_summary(model)
-            return
+    def _shows_connection_rest(self, model: ScreenModel) -> bool:
+        """The stopped connection page replaces the old "连接设备" card: no device
+        configuration yet, on a page that has nothing of its own to show without one
+        (Prompt, Settings and the rest keep their own pages)."""
+        return (model.snapshot is None and model.state in CONNECTION_REST_STATES
+                and self._view_model.page not in PAGES_WITHOUT_DEVICE)
+
+    def _refresh_navigation(self, model: ScreenModel) -> tuple[bool, bool]:
+        """Tabs enabled, the active tab and the helper status; shared by every page,
+        the connection page included. Returns (firmware_blocks, calibration_blocks)."""
         self._firmware_page.maybe_schedule_remote_install_confirmation(model)
-        has_draft = self._view_model.draft is not None
         firmware_blocks = self._view_model.firmware_update.blocks_editing
         calibration_blocks = (self._view_model.calibration.blocks_editing
                               and model.state is not AppState.FIRMWARE_MAINTENANCE)
         self._nav_buttons["overview"].setEnabled(not firmware_blocks and not calibration_blocks
             and model.state is not AppState.FIRMWARE_MAINTENANCE)
+        self._home_button.setEnabled(self._nav_buttons["overview"].isEnabled())
         self._nav_buttons["prompts"].setEnabled(
             not firmware_blocks and not calibration_blocks
             and model.state is not AppState.FIRMWARE_MAINTENANCE
@@ -2085,6 +2247,59 @@ class MainWindow(QMainWindow):
                 state_label=self._language_manager.translate(listener.label),
                 message=self._language_manager.translate(listener.message),
             )
+        return firmware_blocks, calibration_blocks
+
+    def _render_content(self, model: ScreenModel) -> None:
+        self._connection_terminal.observe(model)
+        self._refresh_connection_area(model)
+        # Connecting to a device seen before keeps the page (the Mode page greys and its bar
+        # shows the steps, Prompt and Settings only the capsule; design decision). Looking for a
+        # device, or a first connection with nothing to show yet, keeps the 3D page as before.
+        connecting = (model.state is AppState.SCANNING
+                      or (model.state is AppState.CONNECTING and model.snapshot is None))
+        # No device configuration to show (no device, the first read went wrong …): the same
+        # page, stopped (没连设备页 方案 A), where the old "连接设备" card was.
+        resting = self._shows_connection_rest(model)
+        if connecting or resting:
+            if self._connection_progress is None:
+                self._connection_progress = ConnectionProgress(self.centralWidget())
+                self._connection_progress.settled.connect(self._connection_clip_settled)
+                self._connection_progress.rest_shown.connect(self._connection_rest_shown)
+                self._connection_progress.retry_requested.connect(self._view_model.refresh)
+                self._connection_progress.candidate_requested.connect(self._view_model.connect_candidate)
+                self._connection_progress.add_guide(self._onboarding_home_button(text_entry=True))
+                # The clip lights the whole window, title bar and tabs included (-13 第 4 条).
+                root = self.centralWidget()
+                self._connection_progress.set_backdrop(
+                    self._console_frame, lambda: getattr(root, "_corner_radius", 0.0))
+                index = self._connection_progress_layout.indexOf(self._page_area)
+                self._connection_progress_layout.insertWidget(index, self._connection_progress, 1)
+            self._page_area.hide()
+            if resting:
+                self._connection_progress.show_rest(model)
+            else:
+                self._connection_progress.observe(model.state)
+            self._connection_progress.show()
+            if resting and self._connection_progress.holding_rest:
+                # "No device" right after the search started: the searching page finishes its
+                # round first (M-01); the status capsule keeps "连接中" until the page turns.
+                return
+            if resting:
+                self._refresh_navigation(model)
+            self._refresh_device_summary(model)
+            return  # Keep editors and scroll positions intact during the handshake.
+        if self._connection_progress is not None:
+            self._connection_progress.hide()
+        self._page_area.show()
+        if model.state is AppState.CONNECTING:
+            # The page stays as it is (editors, scroll positions, unsaved words): only the
+            # Mode page greys and its bar follows the steps; elsewhere just the capsule.
+            for stage in self._content.findChildren(ModeStage):
+                self._fill_mode_stage(stage, model.snapshot, model.state, labels=False)
+            self._refresh_device_summary(model)
+            return
+        has_draft = self._view_model.draft is not None
+        firmware_blocks, calibration_blocks = self._refresh_navigation(model)
         if self._view_model.page == "firmware" and self._firmware_page.update(model):
             # Byte counters and status text change on every chunk. Updating
             # those widgets in place avoids detaching the native scroll view.
@@ -2451,7 +2666,8 @@ class MainWindow(QMainWindow):
             for name, value, translated in (
                 ("序列号", str(snapshot.identity.get("serial", "—")), False),
                 ("连接方式", "蓝牙" if over_ble else "USB", True),
-                ("固件", str(snapshot.versions.get("firmware", "—")), False),
+                ("固件", firmware_version_label(snapshot.versions.get("firmware"),
+                                               snapshot.versions.get("build_id")), False),
             ):
                 info.box.addWidget(wall_rule())
                 info.box.addWidget(wall_value_row(name, value, translate_value=translated))
@@ -2497,7 +2713,7 @@ class MainWindow(QMainWindow):
             model.state is AppState.READY and capability is True
             and snapshot is not None and snapshot.compatibility.get("write") is True
             and not self._view_model.firmware_update.blocks_editing
-            and not self._view_model.write_transaction.blocks_editing
+            and not self._view_model.write_transaction.blocks_device_operations
             and not self._view_model.calibration.blocks_editing
         )
         calibration.setEnabled(can_calibrate)
@@ -2560,11 +2776,24 @@ class MainWindow(QMainWindow):
         return micro if isinstance(micro, dict) else None
 
     def _ai_wall(self) -> SettingsWall:
-        """AI 状态灯：Claude、豆包（各一个开关）、Codex／ChatGPT（只读）、6 颗灯的编号和分灯规则。"""
-        wall = SettingsWall("ai")
+        """AI 状态灯：Claude、豆包（各一个开关）、Codex／ChatGPT（只读）、6 颗灯的编号和分灯规则；
+        Mac 和 Windows 上第三行再放 WorkBuddy 的开关（design decision；Windows 也有）。"""
+        link = self._view_model.desktop_agents
+        with_workbuddy = workbuddy_supported_here()
+        wall = SettingsWall("ai", rows=3 if with_workbuddy else 2)
         wall.place(ClaudeStatusTile(self._view_model.claude_status), 0, 0)
-        wall.place(DoubaoTile(self._view_model.desktop_agents,
-                              open_updates=lambda: self._select_settings_section("updates")), 0, 2)
+        # 启用说明框：点过「启用」记进设置，以后拨开不再弹；
+        # 点「取消」不记，下次拨开还弹。老用户升级上来没有这条记录，按没点过算。
+        doubao = DoubaoTile(link, open_updates=lambda: self._select_settings_section("updates"),
+                            needs_consent=link.needs_consent)
+        doubao.consent_answered.connect(lambda agreed: link.give_consent() if agreed else None)
+        wall.place(doubao, 0, 2)
+        if with_workbuddy:
+            workbuddy = WorkBuddyTile(link, open_updates=lambda: self._select_settings_section("updates"),
+                                      needs_consent=link.workbuddy_needs_consent)
+            workbuddy.consent_answered.connect(
+                lambda agreed: link.give_workbuddy_consent() if agreed else None)
+            wall.place(workbuddy, 2, 0)
 
         background = self._background_controller
         signals = [self._view_model.diagnostics_changed]
@@ -2576,7 +2805,14 @@ class MainWindow(QMainWindow):
             signals=signals,
         ), 1, 0)
 
-        lamps = LampsTile(self._view_model.claude_status, self._view_model.desktop_agents)
+        lamps = LampsTile(self._view_model.claude_status, link, codex_slots=link.codex_slots)
+        # 简版分灯：点灯改的集合存进设置、交给 hub（DesktopAgentLink.set_codex_slots 会校验）；
+        # 提醒只在 Claude、豆包都开着、还没给 Codex 留灯时出（留了以后灯本身就说明了）。
+        lamps.codex_slots_changed.connect(link.set_codex_slots)
+        lamps.wants_hint = lambda: offer_codex_lights(
+            self._view_model.claude_status.enabled, link.enabled, link.codex_slots,
+            workbuddy_on=with_workbuddy and link.workbuddy_enabled)
+        lamps.refresh()
         wall.place(lamps, 1, 2)
         return wall
 
@@ -2642,7 +2878,8 @@ class MainWindow(QMainWindow):
             action = pill_button("检查应用更新", "checkDesktopUpdate")
             action.setEnabled(update_ui is not None)
             if update_ui is not None:
-                action.clicked.connect(update_ui.check)
+                # 检查应用更新 / 下载更新 / 取消下载 / 重新检查 / 重启并更新.
+                action.clicked.connect(update_ui.card_action)
         else:
             origin_text = "自定义版本" if identity.origin == "custom" else "构建信息不可用"
             action = pill_button("切换到官方版本", "switchOfficialVersion")
@@ -2650,56 +2887,100 @@ class MainWindow(QMainWindow):
             if update_ui is not None:
                 action.clicked.connect(update_ui.switch_to_official)
         software = wide_tile("computer", "电脑软件", control=action, rows=2)
-        software.box.addSpacing(10)
-        version = QLabel(identity.display_version(__version__), objectName="consoleVersion")
-        version.setProperty(SKIP_TRANSLATION_PROPERTY, True)
-        version.setStyleSheet("font-size: 28px; font-weight: 600;")
-        software.box.addWidget(version)
-        software.box.addWidget(note_label("BORING Console"))
-        software.box.addSpacing(8)
+        software.setObjectName("desktopUpdateCard")
+        # 底边少留 6：最长的情况（日文、安装失败的两三行原因）4 条也放得下。
+        margins = software.box.contentsMargins()
+        software.box.setContentsMargins(margins.left(), margins.top(), margins.right(),
+                                        margins.bottom() - 6)
+        software.box.addSpacing(2)
+        version = QLabel(objectName="consoleVersion")
+        set_translatable_text(version, identity.display_version(__version__))   # "开发版" in en/ja too
+        version.setStyleSheet(f"font-size: {tokens.FONT_DISPLAY}px; font-weight: 600;")
+        # 「官方版本」跟在版本号后面、「BORING Console」放在同一行右端，都不另占一行：这块是固定高的方块，省下的高度留给
+        # 下面的更新消息和「本版本更新」4 条，有消息时也不压扁、不切字。
         origin = QLabel(origin_text, objectName="consoleBuildOrigin")
-        origin.setStyleSheet("font-size: 13px; font-weight: 500;")
-        software.box.addWidget(origin)
+        origin.setStyleSheet(f"font-size: {tokens.FONT_BODY}px; font-weight: 500;")
+        version_row = QHBoxLayout()
+        version_row.setSpacing(10)
+        version_row.addWidget(version, 0, Qt.AlignmentFlag.AlignBaseline)
+        version_row.addWidget(origin, 0, Qt.AlignmentFlag.AlignBaseline)
+        version_row.addStretch(1)
+        version_row.addWidget(note_label("BORING Console"), 0, Qt.AlignmentFlag.AlignBaseline)
+        software.box.addLayout(version_row)
+        # HarmonyOS Sans licence: a prominent notice in the software.
+        # Shown only when the font ships; the community kit uses system fonts.
+        from controller_config.style.fonts import font_bundled
+        if font_bundled():
+            font_row = QHBoxLayout()
+            font_row.setSpacing(6)
+            font_notice = note_label("界面字体：HarmonyOS Sans", "consoleFontNotice")
+            font_notice.setWordWrap(False)  # one line; the link sits right after it
+            font_row.addWidget(font_notice)
+            font_license = pill_button("字体许可 ›", "consoleFontLicense", role="link")
+            font_license.clicked.connect(self._show_font_license)
+            font_row.addWidget(font_license)
+            font_row.addStretch(1)
+            software.box.addLayout(font_row)
         if identity.is_dev_build:
             software.box.addWidget(note_label("开发版不检查、不下载软件更新。"))
         elif identity.allows_official_updates:
             inline_update = note_label("", "desktopUpdateInlineMessage")
             inline_update.setTextFormat(Qt.TextFormat.PlainText)
-            # 进度条点阵样式 v1: the small ring on the left while it downloads, the words on the right.
+            # 进度条点阵样式 v1: the small ring on the left while it downloads, the words on the right;
+            # a failure puts the orange triangle in front.
             inline_ring = ProgressRing(36)
             inline_ring.setObjectName("desktopUpdateInlineProgress")
+            inline_failed = StatusIcon("error", size=tokens.CHECK_SIZE)
+            inline_failed.setObjectName("desktopUpdateInlineFailed")
             inline_row = QHBoxLayout()
             inline_row.setSpacing(10)
             inline_row.addWidget(inline_ring, 0, Qt.AlignmentFlag.AlignVCenter)
+            inline_row.addWidget(inline_failed, 0, Qt.AlignmentFlag.AlignTop)
             inline_row.addWidget(inline_update, 1)
+            # 稍后提醒 in the same card, as a secondary pill, at the end of the
+            # message line rather than a row of its own (: the card's height is fixed).
+            snooze = pill_button("稍后提醒", "snoozeDesktopUpdate")
+            inline_row.addWidget(snooze, 0, Qt.AlignmentFlag.AlignVCenter)
             if update_ui is not None:
-                update_ui.populate_inline_status(inline_update)
-                update_ui.populate_inline_progress(inline_ring)
+                snooze.clicked.connect(update_ui.snooze_update)
+                update_ui.populate_card(message=inline_update, ring=inline_ring, action=action,
+                                        snooze=snooze, failed=inline_failed)
             else:
-                inline_update.hide()
-                inline_ring.hide()
+                for widget in (inline_update, inline_ring, inline_failed, snooze):
+                    widget.hide()
+            software.box.addSpacing(0)
             software.box.addLayout(inline_row)
-        software.box.addSpacing(10)
+        software.box.addSpacing(4)
         software.box.addWidget(wall_rule())
-        software.box.addSpacing(8)
+        software.box.addSpacing(2)
         self._add_release_highlights(software.box)
         software.spacer()
         wall.place(software, 0, 0)
 
-        open_firmware = pill_button("固件更新…", "openFirmwareUpdates")
+        reminder = getattr(self, "_firmware_update_ui", None)
+        offer = reminder.offer() if reminder is not None else None
+        if offer is None:
+            open_firmware = pill_button("固件更新…", "openFirmwareUpdates")
+            open_firmware.clicked.connect(lambda: self._select_settings_section("firmware"))
+        else:
+            # With a newer release the same corner
+            # button turns orange and says what is waiting; the old strip at the bottom is gone.
+            open_firmware = pill_button("查看安装" if offer == "downloaded" else "查看更新",
+                                        "openFirmwareUpdates", role="primary")
+            open_firmware.clicked.connect(reminder.open_update)
         open_firmware.setAccessibleName("查看设备固件与更新")
-        open_firmware.clicked.connect(lambda: self._select_settings_section("firmware"))
         firmware = wide_tile("chip", "设备固件", control=open_firmware, rows=2)
         firmware.setObjectName("firmwareOverviewCard")
         firmware.box.addSpacing(10)
         snapshot = self._view_model.model.snapshot
         firmware_version = QLabel(
-            str(snapshot.versions.get("firmware", "—")) if snapshot else "—",
+            firmware_version_label(snapshot.versions.get("firmware"), snapshot.versions.get("build_id"))
+            if snapshot else "—",
             objectName="firmwareOverviewVersion",
         )
         firmware_version.setTextFormat(Qt.TextFormat.PlainText)
         firmware_version.setProperty(SKIP_TRANSLATION_PROPERTY, True)
-        firmware_version.setStyleSheet("font-size: 28px; font-weight: 600;")
+        firmware_version.setStyleSheet(f"font-size: {tokens.FONT_DISPLAY}px; font-weight: 600;")
         firmware.box.addWidget(firmware_version)
         firmware.box.addWidget(note_label("Boring MIST"))
         firmware.box.addSpacing(8)
@@ -2713,7 +2994,36 @@ class MainWindow(QMainWindow):
             message = "上次读取的固件版本，当前设备已断开。重新连接后确认版本；固件安装需要 USB。"
         else:
             message = self._view_model.firmware_online_message
-        firmware.box.addWidget(note_label(message, "firmwareOverviewMessage"))
+        if offer == "available":
+            # a release found reads like the 固件更新 page's
+            # "新版本：…": orange, semibold, after the orange "waiting for you" dot.
+            found = QLabel(objectName="firmwareOverviewMessage")
+            found.setProperty("found", True)
+            found.setWordWrap(True)
+            found.setTextFormat(Qt.TextFormat.PlainText)
+            set_translatable_text(found, message)
+            found_row = QHBoxLayout()
+            found_row.setSpacing(8)
+            found_row.addWidget(StatusIcon("wait", size=tokens.CHECK_SIZE), 0, Qt.AlignmentFlag.AlignTop)
+            found_row.addWidget(found, 1)
+            firmware.box.addLayout(found_row)
+            if reminder.can_snooze():
+                # 稍后提醒 under the orange line: quiets the Settings dot for 24 h.
+                snooze_row = QHBoxLayout()
+                snooze_row.setContentsMargins(0, 6, 0, 0)
+                snooze = pill_button("稍后提醒", "snoozeFirmwareUpdate")
+                snooze.setToolTip(self._language_manager.translate("同一版本 24 小时内不再主动提醒，仍可手动检查。"))
+
+                def snooze_now(_checked=False, button=snooze) -> None:
+                    reminder.snooze_update()
+                    button.hide()
+
+                snooze.clicked.connect(snooze_now)
+                snooze_row.addWidget(snooze)
+                snooze_row.addStretch(1)
+                firmware.box.addLayout(snooze_row)
+        else:
+            firmware.box.addWidget(note_label(message, "firmwareOverviewMessage"))
         firmware.spacer()
         wall.place(firmware, 0, 2)
         return wall
@@ -2727,7 +3037,7 @@ class MainWindow(QMainWindow):
         block = QWidget(objectName="appReleaseSummary")
         box = QVBoxLayout(block)
         box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(5)
+        box.setSpacing(3)
         title = QLabel(
             self._language_manager.translate("本版本更新"),
             objectName="appReleaseSummaryTitle",
@@ -2769,14 +3079,21 @@ class MainWindow(QMainWindow):
         if section == "firmware":
             self._navigate(section)
             return
+        changed = section != self._settings_section
         self._settings_section = section
         if self._view_model.page == "settings":
+            # Another group of Settings comes in like 灯光与反馈 does (design decision D: the designer
+            # saw AI 状态灯 arrive with no motion on Windows); the same group only redraws.
+            if changed:
+                self._cover_page_transition("settings")
             self.render(self._view_model.model)
+            if changed:
+                self._animate_page_transition()
         else:
             self._navigate("settings")
         update_ui = getattr(self, "_desktop_update_ui", None)
         if update_ui is not None:
-            update_ui._refresh_footer_location()
+            update_ui.refresh_location()
 
     def _editing_profile(self, draft) -> int:
         profile_ids = {profile["id"] for profile in draft.profiles}
@@ -2854,20 +3171,22 @@ class MainWindow(QMainWindow):
             and snapshot.compatibility.get("write") is True
             and not self._view_model.firmware_update.is_busy
             and not self._view_model.calibration.blocks_editing
-            and not self._view_model.write_transaction.blocks_editing
+            and not self._view_model.write_transaction.blocks_device_operations
             and not self._view_model.prompt_device.status.is_busy
         )
 
     def _confirm_factory_reset(self) -> None:
         # Two steps on purpose (D7: the danger flow stays as it was); only the
-        # look follows the shared danger confirmation (B direction v0.4).
+        # look follows the shared danger confirmation (B direction v0.4). Both steps have
+        # 取消, so the bottom-left corner stays empty: no round ✕.
         if not confirm(self, "恢复出厂设置",
                        "这会清除设备配置、提示词和全部蓝牙配对信息。是否继续？",
-                       "恢复出厂设置…", danger=True, object_name="factoryResetConfirm"):
+                       "恢复出厂设置…", danger=True, object_name="factoryResetConfirm", close="none"):
             return
         if not confirm(self, "再次确认恢复出厂设置",
                        "此操作不可撤销，完成后设备会自动重启，并需要重新配对蓝牙设备。确认执行吗？",
-                       "恢复出厂设置", danger=True, object_name="factoryResetConfirmAgain"):
+                       "恢复出厂设置", danger=True, object_name="factoryResetConfirmAgain",
+                       close="none"):
             return
         try:
             self._view_model.factory_reset_device()
@@ -2876,22 +3195,36 @@ class MainWindow(QMainWindow):
 
     def _refresh_connection_area(self, model: ScreenModel) -> None:
         connected = model.state in {AppState.READY, AppState.READ_ONLY, AppState.FIRMWARE_MAINTENANCE}
+        self._float_connection_area(self._view_model.page == "overview" and model.snapshot is not None)
         self._connection_area.setVisible(not connected)
+        if connected and getattr(self, "_save_banner", None) is not None:
+            self._place_save_banner()   # the row is gone: banners back to their usual top
         message = model.message or (
             "设备未连接；已保留上次配置。"
             if model.snapshot is not None
             else ""
         )
         self._connection_message.setText(self._language_manager.translate(message))
-        self._connection_message.setVisible(model.state not in {AppState.SCANNING, AppState.CONNECTING})
+        # On the stopped connection page the line, the device list and its button sit
+        # under the device instead (没连设备页 方案 A).
+        resting = self._shows_connection_rest(model)
+        self._connection_message.setVisible(
+            model.state not in {AppState.SCANNING, AppState.CONNECTING} and not resting)
         self._connection_message.setProperty(SKIP_TRANSLATION_PROPERTY, True)
-        multiple = model.state is AppState.MULTIPLE_DEVICES
+        multiple = model.state is AppState.MULTIPLE_DEVICES and not resting
         self._connection_candidates.setVisible(multiple)
         self._connect_selected.setVisible(multiple)
         self._connection_retry.setVisible(model.snapshot is not None and model.state in {
             AppState.READ_FAILED, AppState.DISCONNECTED, AppState.AUTHENTICITY_FAILED,
             AppState.FIRMWARE_UPDATE_REQUIRED,
         })
+        # 连接详情 only once something went wrong: not while searching or on the
+        # no-device page, where it only showed the scan log (-27-03 第三节第 7 条).
+        details_useful = model.state not in {
+            AppState.SCANNING, AppState.CONNECTING, AppState.NO_DEVICE}
+        if not details_useful:
+            self._connection_details_toggle.setChecked(False)
+        self._connection_details_toggle.setVisible(details_useful)
         candidates = [(item.display_name, item.port_name) for item in model.candidates]
         current = [(self._connection_candidates.itemText(index), self._connection_candidates.itemData(index))
                    for index in range(self._connection_candidates.count())]
@@ -2912,6 +3245,36 @@ class MainWindow(QMainWindow):
             follow_latest = position == bar.maximum()
             self._connection_details.setPlainText(details)
             bar.setValue(bar.maximum() if follow_latest else position)
+        self._place_connection_area()
+
+    def _float_connection_area(self, floating: bool) -> None:
+        """On the Mode page with the last device still drawn, the reconnect row floats
+        over the page's top right: in the layout it pushed the stage down, so the device
+        was smaller and lower while disconnected and jumped when it came back. Everywhere else it keeps its row above the page."""
+        area, layout = self._connection_area, self._connection_progress_layout
+        in_layout = layout.indexOf(area) >= 0
+        if floating and in_layout:
+            layout.removeWidget(area)
+            area.setParent(self._page_area)
+            self._connection_message.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._connection_message.setMaximumWidth(tokens.CONNECTION_FLOAT_MESSAGE_MAX)
+        elif not floating and not in_layout:
+            layout.insertWidget(layout.indexOf(self._page_area), area)
+            self._connection_message.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self._connection_message.setMaximumWidth((1 << 24) - 1)   # QWIDGETSIZE_MAX
+
+    def _place_connection_area(self) -> None:
+        area = self._connection_area
+        if area.parentWidget() is not self._page_area:
+            return
+        area.layout().activate()
+        width = min(area.sizeHint().width(), self._page_area.width())
+        height = max(area.sizeHint().height(), area.layout().heightForWidth(width)
+                     if area.layout().hasHeightForWidth() else 0)
+        area.setGeometry(self._page_area.width() - width, 0, width, height)
+        area.raise_()
+        if getattr(self, "_save_banner", None) is not None:
+            self._place_save_banner()   # the banners move down under it, or back up
 
     def _state_page(self, model: ScreenModel) -> QWidget:
         # Kept for the lighting page, which is being redrawn (规划 11.3).
@@ -2935,7 +3298,13 @@ class MainWindow(QMainWindow):
         inputs = (replace(snapshot, status=status_inputs), state, id(draft),
                   (draft.config, self._editing_profile(draft)) if draft else None,
                   draft.base_generation if draft else None,
-                  self._view_model.write_transaction,
+                  # The steps of one write (validate, write, wait, read back) count as one:
+                  # the card is rebuilt when a write starts and when it ends, not in
+                  # between, so a recording or typing carries on (autosave never locks it).
+                  "busy" if (self._view_model.write_transaction.is_busy
+                             or self._view_model.write_transaction.state
+                             is ConfigTransactionState.AWAITING_CONFIRMATION)
+                  else self._view_model.write_transaction.state,
                   self._language_manager.language,
                   self._configuration_mode)
         previous_inputs = getattr(scroll, "render_inputs", None)
@@ -2994,9 +3363,7 @@ class MainWindow(QMainWindow):
         bar.ble_clicked.connect(lambda: self._show_ble_slots(None, None))
         bar.bind_clicked.connect(self._begin_shortcut_binding)
         bar.discard_clicked.connect(self._mode_discard_key)
-        bar.save_clicked.connect(self._mode_save)
         bar.enable_clicked.connect(self._mode_enable_screen)
-        bar.pending_clicked.connect(lambda: self._show_draft_changes())
         self._fill_mode_stage(stage, snapshot, state)
         self._refresh_mode_quota(stage=stage)
         stage.set_card(self._mode_card(snapshot, self._mapping_editor(snapshot, mapping_editing_state)))
@@ -3004,7 +3371,7 @@ class MainWindow(QMainWindow):
         if self._mode_overview_open:   # 全部方案 was open: keep it open over the rebuilt page
             stage.show_overview(True)
             self._refresh_mode_overview(stage)
-        if focus_name and not self._view_model.write_transaction.blocks_editing:
+        if focus_name:   # also while a copy is written: writing never takes the field away
             new_focus = stage.findChild(QWidget, focus_name)
             if new_focus is not None:
                 new_focus.setFocus(Qt.OtherFocusReason)
@@ -3020,10 +3387,15 @@ class MainWindow(QMainWindow):
         snapshot = self._view_model.model.snapshot
         screens: list[tuple[str, int | None]] = []
         if draft is not None:
+            # One 默认方案: the factory screen the device uses, else this computer's.
+            hidden = profile_labels.hidden_default_ids(
+                draft, sys.platform, snapshot.active_profile_id if snapshot is not None else None)
             for profile in draft.profiles:
                 profile_id = profile.get("id")
                 if (isinstance(profile_id, int) and not isinstance(profile_id, bool)
-                        and not is_other_platform_profile(str(profile.get("name", "")), platform=sys.platform)):
+                        and profile_id not in hidden
+                        and (profile_labels.is_factory_profile(profile)
+                             or not is_other_platform_profile(str(profile.get("name", "")), platform=sys.platform))):
                     screens.append(("normal", profile_id))
         if not screens:
             screens.append(("normal", None))
@@ -3136,7 +3508,7 @@ class MainWindow(QMainWindow):
         screens = self._mode_screens()
         stage.set_state(StageState(
             connected=connected,
-            word="CODEX" if codex else "NORMAL",
+            word="CODEX" if codex else "BORING",
             screens=len(screens),
             viewed=self._viewed_mode_screen(),
             active=self._active_mode_screen(snapshot),
@@ -3154,7 +3526,9 @@ class MainWindow(QMainWindow):
             key_labels, unset = self._mode_key_labels(snapshot)
             stage.device.set_labels(key_labels, unset=unset)
             stage.device.set_chosen(self._mode_chosen_control())
+            self._apply_key8_ring(stage)
             stage.set_zoom(self._mode_zoom_target(), self._selected_control_id, animate=False)
+            self._sync_home_button()
         self._refresh_mode_bar(stage)
 
     def _mode_link_for(self, connected: bool) -> Link | None:
@@ -3264,13 +3638,13 @@ class MainWindow(QMainWindow):
         if mode == "codex":
             name = "Codex"
         elif draft is not None and profile_id is not None:
-            name = str(draft.profile(profile_id).get("name", "Profile"))
+            name = profile_labels.profile_display_name(draft.profile(profile_id))
         else:
-            name = snapshot.profile_name if snapshot is not None else ""
+            name = profile_labels.display_name(snapshot.profile_name) if snapshot is not None else ""
         active = snapshot is not None and viewed == self._active_mode_screen(snapshot)
         micro = snapshot.status.get("codex_micro") if snapshot is not None else None
         ble = isinstance(micro, dict) and isinstance(micro.get("active_slot"), int)
-        transaction = self._view_model.write_transaction
+        saving = self._view_model.autosave.status
         status_card = self._mode_status_card_open()
         agent = self._view_model.normal_agent
         status_dirty = status_card and agent.dirty
@@ -3278,43 +3652,29 @@ class MainWindow(QMainWindow):
         busy = state in {AppState.SCANNING, AppState.CONNECTING}
         # "蓝牙连接" written out while not connected; round while connecting (D90 定稿).
         common = dict(profile_name=name, profile_active=active, ble_button=not connected and not busy, ble=ble,
-                      editing_key=editing, can_save=self._mode_can_save(),
+                      editing_key=editing, can_save=self._mode_can_enable(),
                       edit_text="状态灯键有改动" if status_dirty else "这颗键有改动",
                       zoomed=self._mode_zoom_target() is not None)
-        if status_dirty:
-            # The six status-light keys save on their own command, not with the key mappings.
-            if agent.busy:
-                return BarState(**{**common, "editing_key": False}, right="writing", dimmed=True)
-            reason = self._view_model.normal_agent_write_block_reason()
-            can = (agent.connected and agent.loaded and not agent.uncertain and not reason)
-            return BarState(**{**common, "can_save": can},
-                            right="pending" if connected else "offline",
-                            text="" if connected else "没连上设备，连上以后再保存")
-        if transaction.is_busy:
-            return BarState(**{**common, "editing_key": False}, right="writing", dimmed=True)
         if not connected:
             dirty = editing or (draft is not None and draft.is_dirty)
-            # While a key is changed the bar still says why it cannot be saved (05).
             # Connecting: the left of the bar greys like the page (D90 定稿).
             return BarState(**common, right="connecting" if busy else "offline", dimmed=busy,
-                            text="" if busy else "没连上设备，连上以后再保存" if dirty else "")
+                            text="" if busy else "没连上设备，连上以后自动写入" if dirty else "")
         if state is AppState.READ_ONLY or snapshot.compatibility.get("write") is not True:
             return BarState(**common, right="readonly")
-        if transaction.state in {ConfigTransactionState.FAILED, ConfigTransactionState.UNKNOWN,
-                                 ConfigTransactionState.CONFLICT}:
-            reason = {ConfigTransactionState.FAILED: "没保存上，可以再试一次",
-                      ConfigTransactionState.UNKNOWN: "不确定有没有保存上",
-                      ConfigTransactionState.CONFLICT: "设备上的设置变了，先重新读取"}[transaction.state]
-            return BarState(**common, right="failed", text=reason)
         if editing:
-            return BarState(**common, right="pending")
-        count = len(draft.changes) if draft is not None and draft.is_dirty else 0
+            return BarState(**common, right="pending", text="改完会自动写入设备")
         if not active and mode == "normal" and profile_id is not None and profile_id != snapshot.active_profile_id:
-            # 启用到设备 also saves what is not saved yet; its confirmation lists it (09).
-            return BarState(**{**common, "can_save": self._mode_can_enable()}, right="enable", count=count)
-        if count:
-            return BarState(**common, right="pending", count=count)
-        if time.monotonic() - self._mode_saved_at < MODE_SAVED_NOTE_SECONDS:
+            return BarState(**common, right="enable")   # the set on show is not the device's
+        # The write itself (no 保存到设备, design decision B); it never dims or locks the bar.
+        if saving.state is AutosaveState.FAILED:
+            return BarState(**common, right="failed", text=saving.message)
+        if saving.state is AutosaveState.WRITING:
+            return BarState(**common, right="writing", text=saving.message)
+        if saving.state is AutosaveState.PENDING:
+            return BarState(**common, right="pending", text="改完会自动写入设备")
+        if (saving.state is AutosaveState.WRITTEN
+                and time.monotonic() - saving.since < MODE_SAVED_NOTE_SECONDS):
             return BarState(**common, right="saved")
         if snapshot.status.get("operating_mode") == "claude_code":
             # Console no longer sets Claude Code mode up; say how to leave it (design decision) without
@@ -3328,54 +3688,34 @@ class MainWindow(QMainWindow):
             # The device keeps this set but is in Codex mode: only the knob switches modes.
             return BarState(**common, right="codex", text="双击设备上的旋钮，切回普通模式", bind=bind)
         if not active:
-            return BarState(**{**common, "can_save": self._mode_can_enable()}, right="enable", bind=bind)
+            return BarState(**common, right="enable", bind=bind)
         return BarState(**common, right="synced", bind=bind)
 
     def _refresh_mode_bar(self, stage: ModeStage | None = None) -> None:
         stage = stage or self._visible_mode_stage()
         if stage is None:
             return
-        transaction_state = self._view_model.write_transaction.state
-        if (self._mode_last_write_state in {ConfigTransactionState.WRITING, ConfigTransactionState.PENDING,
-                                            ConfigTransactionState.VERIFYING}
-                and transaction_state is ConfigTransactionState.ACTIVE):
-            self._mode_saved_at = time.monotonic()
-            QTimer.singleShot(int(MODE_SAVED_NOTE_SECONDS * 1000) + 50, self, self._refresh_mode_bar)
-        self._mode_last_write_state = transaction_state
         if (self._view_model.model.state not in {AppState.READY, AppState.READ_ONLY}
                 and not self._mode_keep_timer.isActive() and self._mapping_editor_has_uncommitted_changes()):
             self._mode_keep_timer.start()  # the device went away mid-edit: keep what was typed
         stage.bar.set_state(self._mode_bar_state())
         self._language_manager.retranslate_widget_tree(stage.bar)
 
-    def _mode_can_save(self) -> bool:
+    def _mode_can_enable(self) -> bool:
+        """启用到设备 can be pressed; while a copy is written, it goes out right after."""
         model = self._view_model.model
         snapshot, draft = model.snapshot, self._view_model.draft
         if snapshot is None or draft is None or model.state is not AppState.READY:
             return False
         return (snapshot.config_result.get("generation") == draft.base_generation
                 and snapshot.compatibility.get("write") is True
-                and not self._view_model.write_transaction.blocks_editing
-                and self._view_model.write_transaction.state in {
-                    ConfigTransactionState.IDLE, ConfigTransactionState.ACTIVE, ConfigTransactionState.FAILED})
-
-    def _mode_can_enable(self) -> bool:
-        return self._mode_can_save() and not self._view_model.validate_draft()
+                and self._view_model.write_transaction.state not in {
+                    ConfigTransactionState.UNKNOWN, ConfigTransactionState.CONFLICT}
+                and not self._view_model.validate_draft())
 
     def _mode_status_card_open(self) -> bool:
         card = self._current_mapping_card()
         return card is not None and card.findChild(QComboBox, "normalAgentBehavior") is not None
-
-    def _mode_save(self) -> None:
-        if self._mode_status_card_open() and self._view_model.normal_agent.dirty:
-            self._normal_agent_action("save")
-            return
-        card = self._current_mapping_card()
-        apply = card.findChild(QPushButton, "applyMappingToDevice") if card is not None else None
-        if apply is not None and self._mapping_editor_has_uncommitted_changes():
-            apply.click()  # the editor's own path: keep the edit, then write everything
-            return
-        self._prepare_device_write(confirm_after_validation=True)
 
     def _mode_discard_key(self) -> None:
         """× on the bar: drop what was typed into the open key; nothing else changes."""
@@ -3410,6 +3750,7 @@ class MainWindow(QMainWindow):
         if shown:
             self._refresh_mode_overview(stage)
         stage.show_overview(shown)
+        self._sync_home_button()
 
     def _refresh_mode_overview(self, stage: ModeStage | None = None) -> None:
         stage = stage or self._visible_mode_stage()
@@ -3424,25 +3765,43 @@ class MainWindow(QMainWindow):
             is_active = index == active
             if mode == "codex":
                 labels = {key: translate_ui_text(name) for key, name in MATRIX12_CODEX_KEY_NAMES.items()}
-                screens.append(OverviewScreen(("codex", None), "Codex",
+                # The locked card is called "Codex 模式"; no second line saying it again.
+                screens.append(OverviewScreen(("codex", None), profile_labels.MODE_CODEX,
                                               "设备正在用这一套" if is_active else "在设备上双击旋钮切换",
                                               active=is_active, codex=True, labels=labels))
                 continue
             if profile_id is None:
                 continue
             labels, unset = self._mode_key_labels(snapshot, profile_id=profile_id)
+            profile = draft.profile(profile_id)
             screens.append(OverviewScreen(
-                ("normal", profile_id), str(draft.profile(profile_id).get("name", "Profile")),
+                ("normal", profile_id), profile_labels.profile_display_name(profile),
                 "设备正在用这一套" if is_active else "设备没在用", active=is_active,
-                can_enable=(not is_active and connected and profile_id != snapshot.active_profile_id
-                            and not self._view_model.write_transaction.blocks_editing),
-                labels=labels, unset=frozenset(unset)))
-        can_add = len(draft.profiles) < draft.max_profiles and not self._view_model.write_transaction.blocks_editing
-        stage.overview.set_screens(screens, can_add=can_add, connected=connected, dirty=draft.is_dirty,
-                                   can_reorder=not self._view_model.write_transaction.blocks_editing)
-        # As the old 导入配置文件… was: not while a write is going on or its result is unknown.
-        stage.overview.import_button.setEnabled(not self._view_model.write_transaction.blocks_editing)
+                can_enable=not is_active and connected and profile_id != snapshot.active_profile_id,
+                labels=labels, unset=frozenset(unset), tags=profile_labels.screen_tags(profile)))
+        # Writing no longer locks the page (自动写入, design decision): only the room on the device
+        # decides whether a screen can be made .
+        room = draft.has_room_for(LocalDraft.create_profile)   # the smallest new screen (blank)
+        full = None
+        if not room:
+            # Full by count: the designer's two lines; full by bytes: why.
+            full = (("方案已达上限（{count} 套）", "要删掉一个才能新建")
+                    if len(draft.profiles) >= draft.profile_limit else ("新建一屏", NO_ROOM_FOR_PROFILE))
+            full = (translate_ui_text(full[0]).format(count=CONSOLE_MAX_PROFILES), translate_ui_text(full[1]))
+        stage.overview.set_screens(screens, can_add=room, connected=connected, dirty=draft.is_dirty,
+                                   can_reorder=True, full=full)
+        # Importing replaces the draft (confirmed first, design decision); not while the result
+        # of a write is unknown, when the draft may be exported as the unresolved one.
+        stage.overview.import_button.setEnabled(
+            self._view_model.write_transaction.state is not ConfigTransactionState.UNKNOWN)
         self._language_manager.retranslate_widget_tree(stage.overview)
+
+    @staticmethod
+    def _template_maker(template):
+        """The screen `template` makes, as has_room_for measures it."""
+        return lambda draft: draft.create_profile_from_template(
+            template.profile_name,
+            agent_profile_mappings(template.key, platform=sys.platform, hardware_id=draft.hardware_id))
 
     def _mode_overview_choose(self, key: tuple) -> None:
         screens = self._mode_screens()
@@ -3482,7 +3841,7 @@ class MainWindow(QMainWindow):
         mode, profile_id = key
         if draft is None or mode != "normal" or profile_id is None:
             return
-        menu = QMenu(anchor)
+        menu = Menu(anchor)
         menu.setObjectName("modeScreenMenu")
 
         def on_this(action) -> None:
@@ -3490,29 +3849,65 @@ class MainWindow(QMainWindow):
             action()
             self._refresh_mode_overview()
 
+        profile = draft.profile(profile_id)
+        if profile_labels.is_factory_profile(profile):
+            # 默认方案's ···: the other computer's keys, from the device itself.
+            switch = menu.addAction(translate_ui_text(profile_labels.SWITCH_TO[profile["name"]]))
+            switch.setObjectName("switchDefaultKeysAction")
+            target = profile_labels.other_factory_name(profile["name"])
+            switch.setEnabled(any(p.get("name") == target for p in draft.profiles))
+            switch.triggered.connect(lambda: self._switch_default_keys(target))
+            menu.addSeparator()
+
         rename = menu.addAction(translate_ui_text("重命名"))
         rename.setObjectName("renameProfileAction")
         rename.triggered.connect(lambda: on_this(self._rename_profile))
         save_as = menu.addAction(translate_ui_text("另存为…"))
         save_as.setObjectName("saveProfileAsAction")
-        save_as.setEnabled(len(draft.profiles) < draft.max_profiles
-                           and not self._view_model.write_transaction.blocks_editing)
+        save_as.setEnabled(draft.has_room_for(lambda d: d.copy_profile(profile_id)))
         save_as.triggered.connect(lambda: on_this(self._save_profile_as))
-        delete = menu.addAction(translate_ui_text("删除…"))
+        delete = menu.add_danger_action(translate_ui_text("删除…"))
         delete.setObjectName("deleteProfileAction")
         delete.setEnabled(len(draft.profiles) > 1)
         delete.triggered.connect(lambda: on_this(self._delete_profile))
         menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 4)))
+
+    def _switch_default_keys(self, factory_name: str) -> None:
+        """换成 Windows 按键 / 换成 macOS 按键: the device switches its built-in set (and
+        the Codex mode's keys with it), then Console reads it back."""
+        try:
+            self._view_model.switch_default_keys(profile_labels.PLATFORM_KEY[factory_name])
+        except ValueError as exc:
+            notice.alert(self, translate_ui_text(profile_labels.SWITCH_TO[
+                profile_labels.other_factory_name(factory_name)]), str(exc))
+            return
+        self._mode_show_overview(False)
+
+    def _show_default_keys_switched(self, platform: str) -> None:
+        """The device was on the other computer's factory keys and switched by itself
+       : a green check that goes by itself ('s hold)."""
+        text = "已换成 Mac 按键" if platform == "macos" else "已换成 Windows 按键"
+        self._banners.show(Banner(text, state="ok", closable=True, key="defaultKeysSwitched",
+                                  object_name="defaultKeysSwitched", timeout_ms=tokens.AUTOSAVE_WRITTEN_HOLD_MS))
+
+    def _show_default_keys_failed(self, technical: str) -> None:
+        self._show_reason_with_diagnosis("设备没有换成功，按键还是原来的", technical)
 
     def _mode_new_screen_menu(self, anchor: QWidget) -> None:
         """新建一屏: 空白, 另存当前, or an AI template (设置整套 AI 方案 joined it, 10)."""
         draft = self._view_model.draft
         if draft is None:
             return
-        menu = QMenu(anchor)
+        menu = Menu(anchor)
         menu.setObjectName("modeNewScreenMenu")
-        blocked = self._view_model.write_transaction.blocks_editing
-        room = len(draft.profiles) < draft.max_profiles
+        # Each entry is measured with the screen it would make .
+        source = self._editing_profile(draft)
+        rooms = []
+
+        def room_for(make) -> bool:
+            fits = draft.has_room_for(make)
+            rooms.append(fits)
+            return fits
 
         def then_refresh(action) -> None:
             action()
@@ -3520,11 +3915,11 @@ class MainWindow(QMainWindow):
 
         create = menu.addAction(translate_ui_text("空白"))
         create.setObjectName("createProfileAction")
-        create.setEnabled(room)
+        create.setEnabled(room_for(LocalDraft.create_profile))
         create.triggered.connect(lambda: then_refresh(self._create_profile))
         save_as = menu.addAction(translate_ui_text("另存当前"))
         save_as.setObjectName("saveProfileAsAction")
-        save_as.setEnabled(room and not blocked)
+        save_as.setEnabled(room_for(lambda d: d.copy_profile(source)))
         save_as.triggered.connect(lambda: then_refresh(self._save_profile_as))
         if draft.hardware_id == "WMP-S3-MATRIX12-POWER-V2":
             existing = {str(profile.get("name", "")) for profile in draft.profiles}
@@ -3536,10 +3931,15 @@ class MainWindow(QMainWindow):
                 action = ai.addAction(template.menu_label)
                 action.setObjectName(f"agentProfileTemplateAction_{template.key}")
                 action.setProperty(SKIP_TRANSLATION_PROPERTY, True)
-                action.setEnabled(room and not blocked)
+                action.setEnabled(room_for(self._template_maker(template)))
                 action.triggered.connect(lambda _checked=False, value=template: then_refresh(
                     lambda: self._create_agent_profile(value)))
             self._add_common_ai_menu(ai)
+        if not all(rooms):
+            menu.addSeparator()
+            why = menu.addAction(translate_ui_text(NO_ROOM_FOR_PROFILE))   # says why some are greyed
+            why.setObjectName("noRoomForProfileNote")
+            why.setEnabled(False)
         menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height() // 2)))
 
     def _mode_export_menu(self) -> None:
@@ -3551,7 +3951,7 @@ class MainWindow(QMainWindow):
             self._export_configuration("confirmed")
             return
         anchor = stage.overview.export_button
-        menu = QMenu(anchor)
+        menu = Menu(anchor)
         menu.setObjectName("modeExportMenu")
         confirmed = menu.addAction(translate_ui_text("设备上已确认的配置…"))
         confirmed.setObjectName("exportConfirmedConfigurationAction")
@@ -3587,14 +3987,13 @@ class MainWindow(QMainWindow):
             action.setObjectName(f"commonAI_{key}")
             action.setCheckable(True)
             action.setChecked(profile["id"] == snapshot.active_profile_id)
-            action.setEnabled(not self._view_model.write_transaction.blocks_editing)
             action.triggered.connect(lambda _checked=False, value=profile["id"]: self._activate_common_ai(value))
         ai_menu.addSeparator()
         manage = ai_menu.addAction(translate_ui_text("设置整套 AI 方案…"))
         manage.triggered.connect(self._show_ai_setup)
 
     def _choose_mode_control(self, control_id: str) -> None:
-        if self._view_model.draft is None or self._view_model.write_transaction.blocks_editing:
+        if self._view_model.draft is None:
             return
         if self._mode_chosen_control() == control_id:
             self._close_control_editor()
@@ -3657,7 +4056,8 @@ class MainWindow(QMainWindow):
             max_macros=draft.editor_rules.max_macros,
             tasks=tasks,
             prompts=prompts,
-            profiles=tuple((str(profile.get("name", "")), profile.get("id")) for profile in draft.profiles),
+            profiles=tuple((profile_labels.profile_display_name(profile, ""), profile.get("id"))
+                           for profile in draft.profiles),
             active_profile=profile_id if isinstance(profile_id, int) else None,
         )
 
@@ -3702,6 +4102,9 @@ class MainWindow(QMainWindow):
         return editor
 
     def _mode_card_changed(self) -> None:
+        if self._mapping_editor_has_uncommitted_changes():
+            # Written by itself 2 s after the last change (design decision B: no 保存到设备).
+            self._view_model.autosave.note_edit(editor=True)
         self._refresh_mode_bar()
         if self._view_model.model.state not in {AppState.READY, AppState.READ_ONLY}:
             # Without a device the change is kept by itself (Mode页 定稿 v1: no 仅保存草稿 button).
@@ -3733,6 +4136,7 @@ class MainWindow(QMainWindow):
             return False
         stage.device.set_chosen(self._mode_chosen_control())
         stage.set_zoom(self._mode_zoom_target(), self._selected_control_id)
+        self._sync_home_button()
         focus = QApplication.focusWidget()
         focus_name = focus.objectName() if focus is not None and stage.isAncestorOf(focus) else ""
         cursor = focus.cursorPosition() if isinstance(focus, QLineEdit) else None
@@ -3796,13 +4200,16 @@ class MainWindow(QMainWindow):
             report_text=self._view_model.diagnostic_report_text(),
         )
 
+    def _show_font_license(self) -> None:
+        from controller_config.style.fonts import font_license_text
+        notice.document(self, "HarmonyOS Sans 字体许可", font_license_text(),
+                        object_name="fontLicenseDialog")
+
     def _show_technical_details(self, snapshot: DeviceSnapshot) -> None:
-        notice.alert(
-            self,
-            "设备技术详情",
-            _technical_details_text(snapshot, self._view_model.diagnostics.connect_timing),
-            kind="info",
-        )
+        rows = _technical_details_rows(snapshot, self._view_model.diagnostics.connect_timing)
+        # 设备真实性 is a sentence from the device check; the other values are data.
+        rows = [(name, translate_ui_text(value) if name == "设备真实性" else value) for name, value in rows]
+        notice.details(self, "设备技术详情", rows, object_name="technicalDetailsDialog")
 
     def _begin_shortcut_binding(self) -> None:
         # The three-step guide is not drawn yet (Mode页 定稿 v1, 15): until it is,
@@ -3844,13 +4251,36 @@ class MainWindow(QMainWindow):
             status = describe_action(action, platform=platform, control_id="key.8")
             if action != snapshot.config.get("voice_action"):
                 status += " · 本地待保存"
-            return f"Normal／Codex 共用 · 所有 Profile：{status}", False
+            return f"BORING／Codex 共用 · 所有 Profile：{status}", False
         if action is not None:
             return ("设备级语音设置无法识别，未作修改；请重新设置设备级语音键。", False)
         status = (describe_action(profile_action, platform=platform, control_id="key.8")
                   if isinstance(profile_action, dict) and profile_action else "尚未设置")
-        return (f"当前 Profile · {self._configuration_mode.upper()}：{status}；没有设备级语音覆盖。",
+        return (f"当前 Profile · {_mode_label(self._configuration_mode)}：{status}；没有设备级语音覆盖。",
                 isinstance(profile_action, dict) and profile_action.get("type") == "key_gesture")
+
+    def _apply_key8_ring(self, stage: ModeStage | None = None) -> None:
+        """Key 8 ringed orange on the Mode page while its banner asks (key 8 banner v1.1)."""
+        key8 = getattr(self, "_key8_banner", None)
+        keys = ("key.8",) if key8 is not None and key8.ringed() else ()
+        stages = [stage] if stage is not None else self._content.findChildren(ModeStage)
+        for each in stages:
+            each.device.set_attention(keys)
+
+    def _open_key8_voice_setup(self) -> None:
+        """The key 8 banner's 设置语音输入 (design decision 第 7 条): the existing 设置语音输入…
+        for Key 8. When that cannot open here (the active Profile is not one whose
+        Key 8 was changed), the Mode page opens Key 8's card, which has it too."""
+        # The banner changed Key 8 in the factory Profiles, i.e. normal mode's Key 8.
+        self._open_voice_setup("key.8", mode="normal")
+        if self._voice_setup_dialog is not None:
+            return
+        if self._view_model.page != "overview":
+            try:
+                self._view_model.navigate("overview")
+            except ValueError:
+                return
+        self._select_physical_control("key.8")
 
     def _open_global_voice_setup(self) -> None:
         if not self._global_voice_available():
@@ -4035,6 +4465,7 @@ class MainWindow(QMainWindow):
             if action == "edit":
                 if value is not None:
                     session.edit(value)
+                    self._view_model.autosave.note_edit()   # applied 2 s later by itself
             elif action == "save":
                 session.save()
             else:
@@ -4401,7 +4832,7 @@ class MainWindow(QMainWindow):
                 for macro in draft.macros
             ),
             ("profile", "profile_id"): tuple(
-                (str(profile.get("name", f"Profile {profile.get('id')}")), profile.get("id"))
+                (profile_labels.profile_display_name(profile, f"Profile {profile.get('id')}"), profile.get("id"))
                 for profile in draft.profiles
             ),
             ("prompt", "prompt_id"): tuple(
@@ -4538,7 +4969,7 @@ class MainWindow(QMainWindow):
                 _planned_tool_capability("joystick", snapshot) is True
                 and self._view_model.model.state is AppState.READY
                 and snapshot.compatibility.get("write") is True
-                and not self._view_model.write_transaction.blocks_editing
+                and not self._view_model.write_transaction.blocks_device_operations
                 and not self._view_model.firmware_update.blocks_editing
             )
             calibration.clicked.connect(lambda: self._navigate("joystick"))
@@ -4546,7 +4977,7 @@ class MainWindow(QMainWindow):
             calibration.hide()
         editor_layout.addStretch(1)
 
-        editing_enabled = not self._view_model.write_transaction.blocks_editing
+        editing_enabled = True   # a write in progress does not lock the card
         save_actions = QBoxLayout(QBoxLayout.LeftToRight)
         # The footer exists before its buttons: setVisible(True) on a widget with no
         # parent shows it as a window of its own. update_apply_state() and the
@@ -4672,7 +5103,7 @@ class MainWindow(QMainWindow):
             if self._save_mapping_editor_draft():
                 if needs_setup:
                     self._voice_setup_pending = (draft.serial, voice_control, copy.deepcopy(action), editing_mode)
-                self._prepare_device_write(confirm_after_validation=True)
+                self._write_now()
 
         apply_to_device.clicked.connect(save_and_apply)
         save_actions.addWidget(apply_to_device, 1)
@@ -4705,14 +5136,8 @@ class MainWindow(QMainWindow):
         _mode_voice_panel(action_editor, self._open_global_voice_setup if self._global_voice_available() else None)
         return card
 
-    def _write_transaction_card(
-        self,
-        snapshot: DeviceSnapshot,
-        base_changed: bool,
-        *,
-        show_prepare: bool = True,
-    ) -> QWidget:
-        draft = self._view_model.draft
+    def _write_transaction_card(self, snapshot: DeviceSnapshot, base_changed: bool) -> QWidget:
+        """查看原因: why the write did not go through, and what can be done."""
         transaction = self._view_model.write_transaction
         card = _card()
         layout = QVBoxLayout(card)
@@ -4730,81 +5155,34 @@ class MainWindow(QMainWindow):
             ConfigTransactionState.CONFLICT,
         }:
             _add_technical_details(layout, "configurationWrite", transaction.technical)
-        buttons = QHBoxLayout() if show_prepare else QVBoxLayout()
-        if transaction.state is ConfigTransactionState.AWAITING_CONFIRMATION:
-            confirm = QPushButton("确认写入设备", objectName="confirmConfigurationWrite")
-            confirm.setProperty("buttonRole", "primary")
-            confirm.setEnabled(self._view_model.model.state is AppState.READY)
-            confirm.clicked.connect(self._confirm_device_write)
-            buttons.addWidget(confirm)
-            cancel = QPushButton("取消", objectName="secondary")
-            cancel.clicked.connect(self._view_model.cancel_device_write_confirmation)
-            buttons.addWidget(cancel)
-        elif transaction.state is ConfigTransactionState.UNKNOWN:
+        buttons = QVBoxLayout()
+        if transaction.state is ConfigTransactionState.UNKNOWN:
             reconcile = QPushButton("确认设备保存结果", objectName="primary")
             reconcile.clicked.connect(self._reconcile_device_write)
             buttons.addWidget(reconcile)
         elif transaction.state is ConfigTransactionState.CONFLICT:
             if base_changed:
-                rebase = QPushButton("基于设备最新版本重新校验草稿", objectName="primary")
+                rebase = QPushButton("用我的改动", objectName="primary")
                 rebase.clicked.connect(self._rebase_conflicted_draft)
                 buttons.addWidget(rebase)
-                use_device = QPushButton("放弃草稿并使用设备配置", objectName="secondary")
+                use_device = QPushButton("用设备上的", objectName="secondary")
                 use_device.clicked.connect(self._discard_conflicted_draft)
                 buttons.addWidget(use_device)
             else:
                 refresh = QPushButton("重新读取设备最新配置", objectName="primary")
                 refresh.clicked.connect(self._refresh_conflicted_device)
                 buttons.addWidget(refresh)
-        elif not transaction.is_busy and show_prepare:
-            prepare = QPushButton("写入设备", objectName="primary")
-            errors = self._view_model.validate_draft()
-            writable = snapshot.compatibility.get("write") is True
-            prepare.setEnabled(
-                draft is not None
-                and draft.is_dirty
-                and not base_changed
-                and not errors
-                and writable
-                and self._view_model.model.state is AppState.READY
-            )
-            prepare.clicked.connect(
-                lambda: self._prepare_device_write(confirm_after_validation=True)
-            )
-            buttons.addWidget(prepare)
         buttons.addStretch(1)
         layout.addLayout(buttons)
         return card
 
-    def _prepare_device_write(self, *, confirm_after_validation: bool = True) -> None:
+    def _write_now(self) -> None:
+        """启用到设备 and the hidden key-card path: write without the 2 s."""
         try:
-            self._view_model.prepare_device_write(
-                confirm_after_validation=confirm_after_validation
-            )
+            self._view_model.write_now()
         except ValueError as exc:
             self._voice_setup_pending = None
             notice.alert(self, "无法验证设备配置", str(exc))
-
-    def _confirm_device_write(self) -> None:
-        draft = self._view_model.draft
-        transaction = self._view_model.write_transaction
-        changes = len(draft.changes) if draft is not None else 0
-        choice = notice.ask(
-            self,
-            translate_ui_text("确认保存到设备"),
-            translate_ui_text("将 {changes} 项修改保存到设备 {serial}？\n\n请保持连接，等待控制台确认保存结果。连接中断时不会自动重复保存。").format(
-                changes=changes, serial=transaction.device_serial,
-            ),
-            QMessageBox.Yes | QMessageBox.Cancel,
-            QMessageBox.Cancel,
-            labels={QMessageBox.Yes: "保存到设备"},
-        )
-        if choice != QMessageBox.Yes:
-            return
-        try:
-            self._view_model.confirm_device_write()
-        except ValueError as exc:
-            notice.alert(self, "无法写入设备", str(exc))
 
     def _reconcile_device_write(self) -> None:
         try:
@@ -4826,15 +5204,14 @@ class MainWindow(QMainWindow):
         changes = draft.preview_changes(snapshot.config)
         choice = notice.ask(
             self,
-            "基于设备最新版本重新校验草稿",
-            (
-                f"当前完整草稿与设备最新配置有 {len(changes)} 项差异。\n\n"
-                "继续后不会自动合并或写入；草稿将绑定到设备最新 generation，"
-                "你仍需重新验证并再次确认整份配置。"
-            ),
+            "用我的改动替换设备上的设置？",
+            translate_ui_text(
+                "设备上的设置在别处改过了，和这台电脑上的改动有 {count} 处不同。\n\n"
+                "确认后会把这台电脑上的整份设置写进设备，别处做的改动会被替换。"
+            ).format(count=len(changes)),
             QMessageBox.Yes | QMessageBox.Cancel,
             QMessageBox.Cancel,
-            labels={QMessageBox.Yes: "重新校验"},
+            labels={QMessageBox.Yes: "用我的改动"},
         )
         if choice != QMessageBox.Yes:
             return
@@ -4842,6 +5219,8 @@ class MainWindow(QMainWindow):
             self._view_model.rebase_conflicted_draft()
         except ValueError as exc:
             notice.alert(self, "无法重新绑定草稿", str(exc))
+            return
+        self._view_model.autosave.flush()   # the user chose: write it now
 
     def _discard_conflicted_draft(self) -> None:
         choice = notice.ask(
@@ -4934,7 +5313,9 @@ class MainWindow(QMainWindow):
             None,
         )
 
-    def _save_mapping_editor_draft(self) -> bool:
+    def _save_mapping_editor_draft(self, *, quiet: bool = False) -> bool:
+        """The open key card's values into the draft. quiet: autosave asks; an
+        incomplete value waits for the next change instead of a notice."""
         draft = self._view_model.draft
         card = self._current_mapping_card()
         if draft is None:
@@ -4953,7 +5334,8 @@ class MainWindow(QMainWindow):
                     mode=card.property("editingMode") or "normal",
                 )
             except ValueError as exc:
-                notice.notify(self, "动作参数有误", str(exc))
+                if not quiet:
+                    notice.notify(self, "动作参数有误", str(exc))
                 return False
         else:
             editing_state = self._pending_mapping_editing_state
@@ -4976,7 +5358,8 @@ class MainWindow(QMainWindow):
             else:
                 self._view_model.set_mapping(profile_id, control_id, _stored_name(editing_state.short_name), action)
         except ValueError as exc:
-            notice.notify(self, "当前不能修改草稿", str(exc), state="wait")
+            if not quiet:
+                notice.notify(self, "当前不能修改草稿", str(exc), state="wait")
             return False
         else:
             self._pending_mapping_editing_state = None
@@ -5041,19 +5424,13 @@ class MainWindow(QMainWindow):
             return
         if profile_id == draft.config["active_profile"] and not draft.is_dirty:
             return
-        profile_name = str(draft.profile(profile_id).get("name", "Profile"))
+        profile_name = profile_labels.profile_display_name(draft.profile(profile_id))
         snapshot = self._view_model.model.snapshot
-        current_name = snapshot.profile_name if snapshot is not None else ""
+        current_name = profile_labels.display_name(snapshot.profile_name) if snapshot is not None else ""
         # 09-点了启用到设备以后的四步: the six strings of the button and this box are the designer's.
         text = translate_ui_text(
             "设备现在用的是“{current}”。确认后会把“{name}”写进设备，再读回来核对一遍，核对无误才算换好。"
         ).format(current=current_name, name=profile_name)
-        changes = list(self._draft_change_summary())
-        if changes:
-            text += "\n\n" + translate_ui_text("同时保存 {count} 处还没保存的修改").format(count=len(changes))
-            text += "\n" + "\n".join(changes[:12])
-            if len(changes) > 12:
-                text += "\n" + translate_ui_text("另有 {count} 项修改，可从待保存修改查看。").format(count=len(changes) - 12)
         choice = notice.ask(
             self,
             translate_ui_text("让设备改用“{name}”这一套？").format(name=profile_name),
@@ -5068,7 +5445,7 @@ class MainWindow(QMainWindow):
             if profile_id != draft.config["active_profile"]:
                 self._view_model.set_active_profile(profile_id)
             # Confirmed above: once the device validates it, write and read back without asking again.
-            self._prepare_device_write(confirm_after_validation=True)
+            self._write_now()
         except ValueError as exc:
             notice.alert(self, "无法启用配置方案", str(exc))
 
@@ -5169,10 +5546,11 @@ class MainWindow(QMainWindow):
             except ValueError as exc:
                 lines.append(translate_ui_text("当前控件不能加入草稿：{message}").format(message=str(exc)))
         profiles_before = {p["id"]: p for p in before["profiles"]}
+        shown = profile_labels.display_name   # factory screens by their plain name
         profiles_after = {p["id"]: p for p in after["profiles"]}
         if before["active_profile"] != after["active_profile"]:
             lines.append(translate_ui_text("启用配置方案：{name}").format(
-                name=profiles_after[after["active_profile"]]["name"]))
+                name=shown(profiles_after[after["active_profile"]]["name"])))
         if before.get("voice_action") != after.get("voice_action"):
             action = after.get("voice_action")
             lines.append(translate_ui_text("设备级语音键：{action}").format(
@@ -5181,33 +5559,33 @@ class MainWindow(QMainWindow):
         for profile_id, profile in profiles_after.items():
             previous = profiles_before.get(profile_id)
             if previous is None:
-                lines.append(translate_ui_text("新增配置方案：{name}").format(name=profile["name"]))
+                lines.append(translate_ui_text("新增配置方案：{name}").format(name=shown(profile["name"])))
                 continue
             if previous["name"] != profile["name"]:
                 lines.append(translate_ui_text("配置方案改名：{before} → {after}").format(
-                    before=previous["name"], after=profile["name"]))
+                    before=shown(previous["name"]), after=profile["name"]))
             mappings_before = {m["control_id"]: m for m in previous["mappings"]}
             for mapping in profile["mappings"]:
                 control_id = mapping["control_id"]
                 if mapping != mappings_before.get(control_id):
                     lines.append(translate_ui_text("{profile} · 普通 · {control}：{action}").format(
-                        profile=profile["name"], control=translate_ui_text(control_display_name(control_id)),
+                        profile=shown(profile["name"]), control=translate_ui_text(control_display_name(control_id)),
                         action=describe_action(mapping["action"], platform=draft.platform, control_id=control_id)))
                     if mapping.get("short_name", "") != (mappings_before.get(control_id) or {}).get("short_name", ""):
                         lines.append(translate_ui_text("按键名称：{name}").format(name=mapping.get("short_name", "")))
             if profile.get("codex_voice", {"type": "none"}) != previous.get("codex_voice", {"type": "none"}):
                 action = profile.get("codex_voice", {"type": "none"})
                 lines.append(translate_ui_text("{profile} · Codex · 8 号语音键：{action}").format(
-                    profile=profile["name"], action=translate_ui_text("Codex 自带语音") if action.get("type") == "none"
+                    profile=shown(profile["name"]), action=translate_ui_text("Codex 自带语音") if action.get("type") == "none"
                     else describe_action(action, platform=draft.platform, control_id="key.8")))
         for profile_id, profile in profiles_before.items():
             if profile_id not in profiles_after:
-                lines.append(translate_ui_text("删除配置方案：{name}").format(name=profile["name"]))
+                lines.append(translate_ui_text("删除配置方案：{name}").format(name=shown(profile["name"])))
         order_before = [p["id"] for p in before["profiles"]]
         order_after = [p["id"] for p in after["profiles"]]
         if order_before != order_after and sorted(order_before) == sorted(order_after):
             lines.append(translate_ui_text("调整方案顺序：{order}").format(
-                order=" → ".join(str(p["name"]) for p in after["profiles"])))
+                order=" → ".join(shown(str(p["name"])) for p in after["profiles"])))
         for key, title in (("lighting", "灯光设置"), ("haptic", "振动设置"),
                            ("display", "显示设置"), ("macros", "按键序列"), ("joystick", "摇杆校准")):
             if before.get(key) != after.get(key):
@@ -5378,7 +5756,6 @@ class MainWindow(QMainWindow):
         snapshot = self._view_model.model.snapshot
         if (snapshot is None or mode == self._configuration_mode
                 or not self._configuration_mode_supported(snapshot, mode)
-                or self._view_model.write_transaction.blocks_editing
                 or self._view_model.firmware_update.blocks_editing
                 or self._view_model.calibration.blocks_editing):
             return
@@ -5469,7 +5846,7 @@ class MainWindow(QMainWindow):
         profile_id = self._editing_profile(draft)
         if not isinstance(profile_id, int) or isinstance(profile_id, bool):
             return
-        profile_name = str(draft.profile(profile_id).get("name", ""))
+        profile_name = profile_labels.profile_display_name(draft.profile(profile_id), "")
         choice = notice.ask(
             self,
             "删除配置方案",
@@ -5546,7 +5923,17 @@ class MainWindow(QMainWindow):
         if model is not None:
             self._connection_progress.hide()
             self.render(model)
-        if self._view_model.normal_agent.busy:
+        skip_wait, self._close_without_waiting = self._close_without_waiting, False
+        if not skip_wait and self._autosave_must_finish():
+            # Changed in the last 2 s, or being written: finish it first.
+            if (self._background_controller is not None and not self._background_controller.quitting
+                    and self._background_controller.hide_window()):
+                event.ignore()   # only hidden: the process keeps running and writes it
+                return
+            self._wait_for_autosave_then_close()
+            event.ignore()
+            return
+        if self._view_model.normal_agent.busy and not skip_wait:
             notice.alert(self, translate_ui_text("状态灯按键操作尚未完成"), translate_ui_text(
                 "请等待状态灯按键设置保存或读回完成。"
             ))
@@ -5588,7 +5975,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         transaction = self._view_model.write_transaction
-        if self._configuration_blocks_close():
+        if self._configuration_blocks_close() and not skip_wait:
             notice.alert(
                 self,
                 "设备写入尚未完成",
@@ -5930,6 +6317,7 @@ def _shortcut_display_platform(snapshot: DeviceSnapshot) -> str:
 CONFIGURABLE_MODES = ("normal", "codex")
 MODE_OFFLINE_KEEP_MS = 800       # an offline key edit goes into the draft this long after the last change
 MODE_SAVED_NOTE_SECONDS = 4.0
+AUTOSAVE_CLOSE_WAIT_MS = 15_000  # closing waits at most this long for the write (10 s deadline + readback)
 MODE_QUOTA_DEFAULT_KEY = "mode/quota_default"   # "5h" or "week" (Mode页 定稿 v1, 08)   # "已保存，去目标软件里试试" stays this long (Mode页 定稿 v1, 03)
 # The card's title and the dots beside it for each part of the knob and the joystick (11).
 MODE_PART_TITLES = {
@@ -5968,7 +6356,7 @@ def _dedicated_control_name(mode: str, control_id: str) -> str:
 
 def _mode_label(mode: str) -> str:
     return {
-        "normal": "NORMAL",
+        "normal": "BORING",
         "codex": "CODEX",
         "eda": "EDA",
         "claude_code": "CC",
@@ -5999,7 +6387,25 @@ def _mode_explanation(mode: str) -> str:
     return "当前模式没有对应的专用语义说明，控制台保留设备报告的原始模式。"
 
 
-def _technical_details_text(snapshot: DeviceSnapshot, connect_timing: tuple = ()) -> str:
+# 设备技术详情: one list of fields for the dialog (translated labels, two columns)
+# and for the diagnostics block (fixed Chinese labels padded into columns, as the
+# self-help prompt reads them; do not change these prefixes).
+_TECHNICAL_PREFIXES = {
+    "Hardware ID": "Hardware ID    ",
+    "序列号": "序列号         ",
+    "固件": "固件           ",
+    "协议 / Schema": "协议 / Schema  ",
+    "USB ID": "USB ID         ",
+    "设备真实性": "设备真实性     ",
+    "认证签发方": "认证签发方     ",
+    "端口": "端口           ",
+    "Generation": "Generation     ",
+    "配置摘要": "配置摘要       ",
+    "连接耗时": "连接耗时       ",
+}
+
+
+def _technical_details_rows(snapshot: DeviceSnapshot, connect_timing: tuple = ()) -> list[tuple[str, str]]:
     protocol = (
         f"{snapshot.versions.get('protocol_major', '—')}."
         f"{snapshot.versions.get('protocol_minor', '—')}"
@@ -6008,22 +6414,27 @@ def _technical_details_text(snapshot: DeviceSnapshot, connect_timing: tuple = ()
         f"{int(snapshot.identity.get('usb_vid', 0)):04X}:"
         f"{int(snapshot.identity.get('usb_pid', 0)):04X}"
     )
-    return "\n".join(
-        (
-            f"Hardware ID    {snapshot.identity.get('hardware_id', '—')}",
-            f"序列号         {snapshot.identity.get('serial', '—')}",
-            f"固件           {snapshot.versions.get('firmware', '—')}",
-            f"协议 / Schema  {protocol} / {snapshot.versions.get('schema_version', '—')}",
-            f"USB ID         {usb_id}",
-            f"设备真实性     {snapshot.trust.message}",
-            f"认证签发方     {snapshot.trust.issuer_key_id or '—'}",
-            f"端口           {snapshot.port_name}",
-            f"Generation     {snapshot.config_result.get('generation', '—')}",
-            f"配置摘要       {snapshot.config_result.get('digest', '—')}",
-            # SH-005: where the last connection spent its time, per step.
-            *((f"连接耗时       {timing_summary(connect_timing)}",) if connect_timing else ()),
-        )
-    )
+    rows = [
+        ("Hardware ID", str(snapshot.identity.get("hardware_id", "—"))),
+        ("序列号", str(snapshot.identity.get("serial", "—"))),
+        ("固件", firmware_version_label(snapshot.versions.get("firmware"), snapshot.versions.get("build_id"))),
+        ("协议 / Schema", f"{protocol} / {snapshot.versions.get('schema_version', '—')}"),
+        ("USB ID", usb_id),
+        ("设备真实性", translate_ui_text(str(snapshot.trust.message))),
+        ("认证签发方", str(snapshot.trust.issuer_key_id or "—")),
+        ("端口", str(snapshot.port_name)),
+        ("Generation", str(snapshot.config_result.get("generation", "—"))),
+        ("配置摘要", str(snapshot.config_result.get("digest", "—"))),
+    ]
+    if connect_timing:
+        # support case: where the last connection spent its time, per step.
+        rows.append(("连接耗时", timing_summary(connect_timing)))
+    return rows
+
+
+def _technical_details_text(snapshot: DeviceSnapshot, connect_timing: tuple = ()) -> str:
+    return "\n".join(f"{_TECHNICAL_PREFIXES[name]}{value}"
+                     for name, value in _technical_details_rows(snapshot, connect_timing))
 
 
 
@@ -6063,8 +6474,12 @@ def _mode_purpose_segments(action_editor: ActionEditor, *, codex_voice: bool) ->
         if tip:
             button.setToolTip(f"{combo.itemText(index)}\n{tip}")
         button.clicked.connect(lambda _checked=False, value=index: combo.setCurrentIndex(value))
-        row.addWidget(button, 1)
         buttons.append(button)
+    # Widths follow the words (英日文第 5 处): a longer word ("ショートカット") gets
+    # more of the row instead of stepping its text down while the others keep room.
+    for button in buttons:
+        words = QFontMetricsF(button.font()).horizontalAdvance(button.text())
+        row.addWidget(button, max(1, round(words + 24)))
 
     def follow(current: int) -> None:
         for index, button in enumerate(buttons):
@@ -6248,6 +6663,11 @@ def _delete_layout(layout) -> None:
             widget.hide()
             widget.setParent(None)
             widget.deleteLater()
+
+
+# Pages that show their own content without a device; every other page showed the old
+# "连接设备" card and now shows the stopped connection page instead.
+PAGES_WITHOUT_DEVICE = frozenset({"prompts", "actions", "settings", "firmware", "joystick"})
 
 
 def _state_marker(state: AppState) -> str:

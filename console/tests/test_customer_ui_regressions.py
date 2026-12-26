@@ -171,8 +171,8 @@ def test_primary_pages_keep_only_customer_action_copy(session, qtbot):
     assert stage.bar.bind.text() == '绑定软件快捷键'
     # Nothing waiting: the bar says one plain thing (here: the device is in Codex), no count.
     assert stage.bar.state().right == 'codex'
-    assert stage.bar.status_text.text() == '双击设备上的旋钮，切回普通模式'
-    assert not stage.bar.pending.isVisible() and not stage.bar.save.isVisible()
+    assert stage.bar.status_text.text() == '双击设备上的旋钮，切回 BORING 模式'
+    assert not hasattr(stage.bar, 'save') and not hasattr(stage.bar, 'pending')   # autosave
 
     window._select_physical_control('key.9')
     recorder_message = window.findChild(QLabel, 'shortcutRecorderMessage')
@@ -185,7 +185,7 @@ def test_primary_pages_keep_only_customer_action_copy(session, qtbot):
     qtbot.wait(30)
     labels = _visible_label_texts(window)
     assert '点击按键选择颜色；黑色表示关闭。' not in labels
-    assert '不带键号的 6 颗是状态灯，由 Codex 自动控制。' in labels
+    assert '不带键号的 6 颗是状态灯，显示 Codex 和桌面 AI 的对话状态；想留几颗给 Codex，到 设置 → AI 状态灯 里点选。' in labels
     assert not any('本地效果示意' in text for text in labels)
     assert not any('此处不模拟状态颜色' in text for text in labels)
     preview_status = window.findChild(QLabel, 'lightingPreviewStatus')

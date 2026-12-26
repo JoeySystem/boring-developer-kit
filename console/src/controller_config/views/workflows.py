@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMessageBox,
-    QMenu,
     QPushButton,
     QPlainTextEdit,
     QScrollArea,
@@ -28,8 +27,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from controller_config.views.ui.menu import Menu
+from controller_config.views.ui.status_line import StatusLine
 from controller_config.views.ui import notice
 from controller_config.i18n import translate_ui_text
+from controller_config.style import tokens
 from controller_config.views.v4_widgets import V4Card
 from controller_config.workflow_files import export_workflow, import_workflow
 from controller_config.workflows import (
@@ -138,10 +140,11 @@ class WorkflowPage(QScrollArea):
         template_button.clicked.connect(self._new_reference_workflow)
         library_buttons.addWidget(new_button)
         library_buttons.addWidget(template_button)
+        library_buttons.addStretch(1)   # buttons as wide as their words
         library_layout.addLayout(library_buttons)
         workspace_template = QPushButton("打开工作环境", objectName="workspaceWorkflowTemplate")
         workspace_template.clicked.connect(self._new_workspace_workflow)
-        library_layout.addWidget(workspace_template)
+        library_layout.addWidget(workspace_template, 0, Qt.AlignmentFlag.AlignLeft)
         workspace.addWidget(library, 2)
         library.setVisible(not embedded)
 
@@ -149,6 +152,11 @@ class WorkflowPage(QScrollArea):
         editor_layout = QVBoxLayout(editor)
         editor_layout.setContentsMargins(24, 20, 24, 22)
         editor_layout.setSpacing(12)
+        # The status heads the editor with a status shape, not at the card's bottom left
+        # under the buttons (design decision A10).
+        self._status = StatusLine("workflowStatus")
+        self._status.hide()
+        editor_layout.addWidget(self._status)
         form = QFormLayout()
         form.setHorizontalSpacing(16)
         self._name = QLineEdit(objectName="workflowName")
@@ -182,6 +190,9 @@ class WorkflowPage(QScrollArea):
         self._enabled.toggled.connect(self._set_dirty)
         self._enabled_label = QLabel("启用")
         form.addRow(self._enabled_label, self._enabled)
+        # Inputs and drop-downs at most FIELD_MAX_WIDTH wide, at the left.
+        for field in (self._name, self._trigger, self._control):
+            field.setMaximumWidth(tokens.FIELD_MAX_WIDTH)
         editor_layout.addLayout(form)
 
         self._template_preview = QLabel(objectName="workflowTemplatePreview")
@@ -195,7 +206,6 @@ class WorkflowPage(QScrollArea):
         step_header.setContentsMargins(0, 0, 0, 0)
         self._step_header = step_header
         step_header.addWidget(QLabel("执行步骤", objectName="inspectorTitle"))
-        step_header.addStretch(1)
         self._action_choice = QComboBox(objectName="workflowActionChoice")
         for definition in self._host.registry.definitions:
             available, reason = self._host.registry.availability(definition.action_id)
@@ -215,6 +225,7 @@ class WorkflowPage(QScrollArea):
         add_step = QPushButton("添加步骤", objectName="secondary")
         add_step.clicked.connect(self._add_step)
         step_header.addWidget(add_step)
+        step_header.addStretch(1)   # the step controls sit with the narrowed list, not at the far right
         editor_layout.addWidget(self._step_header_widget)
 
         self._step_list = QListWidget(objectName="workflowStepList")
@@ -223,13 +234,17 @@ class WorkflowPage(QScrollArea):
         self._step_list.setSpacing(6)
         self._step_list.setWordWrap(True)
         self._step_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._step_list.setStyleSheet(
-            "QListWidget { background: transparent; border: none; }"
+        # 420 wide like the other fields; set here because the old
+        # "QListWidget { min-width: 150px; }" rule overrides setFixedWidth.
+        self._step_list.setStyleSheet(tokens.solid_borders(
+            f"QListWidget {{ background: transparent; border: none; padding: 0; "
+            f"min-width: {tokens.FIELD_MAX_WIDTH}px; max-width: {tokens.FIELD_MAX_WIDTH}px; }}"
             "QListWidget::item { padding: 10px; border: 1px solid rgba(255,255,255,24); "
-            "border-radius: 10px; background: rgba(255,255,255,8); }"
+            f"border-radius: {tokens.RADIUS_BLOCK}px; background: rgba(255,255,255,8); }}"
             "QListWidget::item:selected { border-color: #FF6A00; background: rgba(255,106,0,16); }"
-        )
-        editor_layout.addWidget(self._step_list)
+        ))
+        # The steps sit at the left; their width is in the sheet above.
+        editor_layout.addWidget(self._step_list, 0, Qt.AlignmentFlag.AlignLeft)
         self._step_order = QWidget()
         order = QHBoxLayout(self._step_order)
         order.setContentsMargins(0, 0, 0, 0)
@@ -246,7 +261,7 @@ class WorkflowPage(QScrollArea):
         editor_layout.addWidget(self._step_order)
         self._add_target = QPushButton("添加应用、文件夹或网址", objectName="workflowAddTarget")
         self._add_target.clicked.connect(self._add_workspace_target)
-        editor_layout.addWidget(self._add_target)
+        editor_layout.addWidget(self._add_target, 0, Qt.AlignmentFlag.AlignLeft)
 
         self._parameter_box = QFrame(objectName="workflowParameterBox")
         parameter_form = QFormLayout(self._parameter_box)
@@ -256,13 +271,15 @@ class WorkflowPage(QScrollArea):
         target_row = QHBoxLayout()
         self._parameter = QLineEdit(objectName="workflowStepParameter")
         self._parameter.textEdited.connect(self._parameter_changed)
-        target_row.addWidget(self._parameter, 1)
+        self._parameter.setMaximumWidth(tokens.FIELD_MAX_WIDTH)
+        target_row.addWidget(self._parameter, 100)   # grows to its cap before the spacer gets any room
         self._choose_file = QPushButton("选择文件", objectName="secondary")
         self._choose_file.clicked.connect(self._choose_parameter_file)
         self._choose_folder = QPushButton("选择目录", objectName="secondary")
         self._choose_folder.clicked.connect(self._choose_parameter_folder)
         target_row.addWidget(self._choose_file)
         target_row.addWidget(self._choose_folder)
+        target_row.addStretch(1)
         self._target_label = QLabel("参数")
         parameter_form.addRow(self._target_label, target_row)
         self._separator = QComboBox(objectName="workflowSeparator")
@@ -271,17 +288,15 @@ class WorkflowPage(QScrollArea):
         self._separator.addItem("直接连接", "")
         self._separator.currentIndexChanged.connect(self._parameter_changed)
         self._separator_label = QLabel("追加间隔")
+        self._separator.setMaximumWidth(tokens.FIELD_MAX_WIDTH)
         parameter_form.addRow(self._separator_label, self._separator)
         editor_layout.addWidget(self._parameter_box)
-        editor_layout.addWidget(self._advanced_steps)
+        editor_layout.addWidget(self._advanced_steps, 0, Qt.AlignmentFlag.AlignLeft)
         self._advanced_steps.toggled.connect(self._refresh_step_presentation)
 
         self.footer = QWidget(objectName="workflowFooter")
         footer_layout = QVBoxLayout(self.footer)
         footer_layout.setContentsMargins(8, 8, 8, 0)
-        self._status = QLabel(objectName="workflowStatus")
-        self._status.setWordWrap(True)
-        footer_layout.addWidget(self._status)
         self._details_toggle = QPushButton("查看详情", objectName="workflowDetailsToggle")
         self._details_toggle.setCheckable(True)
         self._run_details = QPlainTextEdit(objectName="workflowRunDetails")
@@ -289,7 +304,7 @@ class WorkflowPage(QScrollArea):
         self._run_details.setMaximumHeight(140)
         self._run_details.hide()
         self._details_toggle.toggled.connect(self._run_details.setVisible)
-        footer_layout.addWidget(self._details_toggle)
+        footer_layout.addWidget(self._details_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         footer_layout.addWidget(self._run_details)
         buttons = QBoxLayout(QBoxLayout.LeftToRight)
         self._footer_buttons = buttons
@@ -297,11 +312,10 @@ class WorkflowPage(QScrollArea):
         self._configure_trigger.clicked.connect(lambda: self._view_model.navigate("prompts"))
         buttons.addWidget(self._configure_trigger)
         more = QPushButton("更多操作", objectName="workflowMore")
-        menu = QMenu(more)
+        menu = Menu(more)
         menu.addAction("复制", self._duplicate)
         menu.addAction("导出自定义动作", self._export)
-        menu.addSeparator()
-        menu.addAction("删除", self._delete)
+        menu.add_danger_action("删除").triggered.connect(self._delete)   # orange, a line above
         more.setMenu(menu)
         buttons.addWidget(more)
         buttons.addStretch(1)
@@ -647,7 +661,11 @@ class WorkflowPage(QScrollArea):
                 + (f"\n{translate_ui_text(detail)}" if detail else "")
             )
         self._step_list.blockSignals(False)
-        self._step_list.setFixedHeight(max(64, min(360, len(self._steps) * 70)))
+        # As tall as its rows: a guessed 70 a row cut the last row's bottom off (design decision 盘点后
+        # 指出的橙框被裁).
+        spacing = self._step_list.spacing()
+        rows = sum(self._step_list.sizeHintForRow(row) + 2 * spacing for row in range(self._step_list.count()))
+        self._step_list.setFixedHeight(min(360, rows + 2 * self._step_list.frameWidth()) if self._steps else 64)
         if self._steps:
             self._step_list.setCurrentRow(max(0, min(current, len(self._steps) - 1)))
             self._step_selected(self._step_list.currentRow())
@@ -825,7 +843,7 @@ class WorkflowPage(QScrollArea):
         if any(step.action_id == "capture_selection" for step in definition.steps):
             self._pending_test = definition
             self._test_button.setText(translate_ui_text("取消试运行"))
-            self._status.setText(translate_ui_text("3 秒后开始测试；请立即切回要获取内容的应用。"))
+            self._status.set_status(translate_ui_text("3 秒后开始测试；请立即切回要获取内容的应用。"), "busy")
             self._test_timer.start(3000)
         else:
             self._run_definition_test(definition)
@@ -839,13 +857,13 @@ class WorkflowPage(QScrollArea):
 
     def _run_definition_test(self, definition: LocalWorkflow) -> None:
         if self._view_model.host_tasks.running:
-            self._status.setText(translate_ui_text("已有电脑任务正在运行，请等待完成。"))
+            self._status.set_status(translate_ui_text("已有电脑任务正在运行，请等待完成。"), "wait")
             return
         self._open_output.hide()
         self._test_button.setEnabled(False)
         def finished(result) -> None:
             self._test_button.setEnabled(True)
-            self._status.setText(translate_ui_text(result.message))
+            self._status.set_status(translate_ui_text(result.message), "ok" if result.succeeded else "error")
             paths = [str(step.parameters["path"]) for step in definition.steps if step.action_id == "append_text_file"]
             self._output_path = paths[-1] if result.succeeded and paths else ""
             self._open_output.setVisible(bool(self._output_path))
@@ -865,7 +883,7 @@ class WorkflowPage(QScrollArea):
     def _legacy_test_finished(self, result) -> None:
         if not self._dirty:
             self._reload_list(self._selected_id)
-        self._status.setText(translate_ui_text(result.message))
+        self._status.set_status(translate_ui_text(result.message), "ok" if result.succeeded else "error")
 
     def hideEvent(self, event) -> None:  # noqa: N802
         self._test_timer.stop()
@@ -921,9 +939,7 @@ class WorkflowPage(QScrollArea):
         self._show_editor()
         self._dirty = False
         self._reload_list(saved.workflow_id)
-        self._status.setText(
-            translate_ui_text("已导入但未启用；请检查本机路径和实体绑定。")
-        )
+        self._status.set_status(translate_ui_text("已导入但未启用；请检查本机路径和实体绑定。"), "wait")
 
         return True
 
@@ -955,7 +971,7 @@ class WorkflowPage(QScrollArea):
         except WorkflowError as exc:
             self._show_error(str(exc))
             return
-        self._status.setText(translate_ui_text("自定义动作已导出"))
+        self._status.set_status(translate_ui_text("自定义动作已导出"), "ok")
 
     def _update_status(self) -> None:
         self._stop_button.setVisible(self._view_model.host_tasks.running)
@@ -987,23 +1003,32 @@ class WorkflowPage(QScrollArea):
             problem = self._view_model.host_tasks.problem
             self._configure_trigger.hide()
             self._save_button.setEnabled(not bool(problem))
-            self._status.setText(translate_ui_text("正在运行…" if self._host.running else problem or self._view_model.host_tasks.status or "选择设备按键，应用后即可试用。"))
+            host_tasks = self._view_model.host_tasks
+            if self._host.running:
+                self._status.set_status(translate_ui_text("正在运行…"), "busy")
+            elif problem:
+                self._status.set_status(translate_ui_text(problem), "error")
+            elif host_tasks.status:
+                self._status.set_status(translate_ui_text(host_tasks.status), getattr(host_tasks, "status_state", "off"))
+            else:
+                self._status.set_status(translate_ui_text("选择设备按键，应用后即可试用。"), "off")
             return
         self._save_button.setEnabled(True)
         problem = self._view_model.prompt_trigger_problem(self._trigger.currentData())
         self._configure_trigger.setVisible(bool(problem))
         if self._review_required:
-            text = "导入内容尚未完成本机路径与绑定检查"
+            text, state = "导入内容尚未完成本机路径与绑定检查", "wait"
         elif self._dirty:
-            text = "有未保存修改；修改后需要重新测试"
+            text, state = "有未保存修改；修改后需要重新测试", "off"
         elif self._enabled.isChecked():
-            text = self._view_model.prompt_trigger_problem(self._trigger.currentData()) or "已启用 · 实体事件可以运行"
+            problem = self._view_model.prompt_trigger_problem(self._trigger.currentData())
+            text, state = (problem, "error") if problem else ("已启用 · 实体事件可以运行", "ok")
         elif self._tested:
             problem = self._view_model.prompt_trigger_problem(self._trigger.currentData())
-            text = f"步骤测试通过；{problem}" if problem else "测试通过 · 可以启用实体触发"
+            text, state = (f"步骤测试通过；{problem}", "wait") if problem else ("测试通过 · 可以启用实体触发", "ok")
         else:
-            text = "尚未测试 · 不会响应实体事件"
-        self._status.setText(translate_ui_text(text))
+            text, state = "尚未测试 · 不会响应实体事件", "off"
+        self._status.set_status(translate_ui_text(text), state)
 
     def _workflow(self, workflow_id: str | None) -> LocalWorkflow | None:
         if workflow_id is None:
@@ -1041,7 +1066,7 @@ class WorkflowPage(QScrollArea):
         )
 
     def _show_error(self, message: str) -> None:
-        self._status.setText(translate_ui_text(message))
+        self._status.set_status(translate_ui_text(message), "error")
         notice.notify(self, "无法完成操作", message)
 
 

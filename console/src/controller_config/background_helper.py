@@ -6,18 +6,15 @@ import sys
 import time
 from collections.abc import Callable
 from datetime import datetime
+from importlib.resources import files
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRectF, QSettings, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QSettings, QTimer, Qt, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
-    QColor,
     QCursor,
-    QFont,
-    QFontMetrics,
     QIcon,
-    QPainter,
     QPixmap,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -42,14 +39,16 @@ from controller_config.codex_usage import (
     CodexUsageStatus,
 )
 from controller_config.claude_usage import ClaudeUsageMonitor
+from controller_config.build_identity import translated_display_name
 from controller_config.appearance import (
     MACOS_GLASS_MENU_STYLE,
     install_macos_vibrancy,
 )
 from controller_config.style import tokens
 from controller_config.i18n import LanguageManager, translate_ui_text
-from controller_config.program_path import program_executable
+from controller_config.program_path import program_executable, stale_program_in_bundle
 from controller_config.views.ui.progress_ring import ProgressRing
+from controller_config.views.ui.visibility import set_shown
 
 
 BACKGROUND_ENABLED_KEY = "prompt_helper/background_enabled"
@@ -147,7 +146,7 @@ class _CodexQuotaProgress(QWidget):
         self.progress.set_value(window.remaining_percent)
         self.label.setText(_menu_bar_window_name(window))
         self.reset.setText(_menu_bar_reset_time(window))
-        self.show()
+        set_shown(self, True)   # the first fill comes before the row is in the menu
 
 
 class _UsageProviderSection(QWidget):
@@ -265,9 +264,9 @@ class _UsageMenuPanel(QWidget):
             f"QLabel {{ background: transparent; color: {tokens.MENUBAR_TEXT}; }}"
             f"QLabel#menuBarUsageSource {{ color: {tokens.MENUBAR_TEXT_SOURCE};"
             f" font-size: {tokens.MENUBAR_FONT_SMALL}px; }}"
-            f"QLabel#menuBarQuotaBucketName {{ font-size: {tokens.MENUBAR_FONT_BODY}px; font-weight: 700; }}"
+            f"QLabel#menuBarQuotaBucketName {{ font-size: {tokens.MENUBAR_FONT_BODY}px; font-weight: 600; }}"
             f"QLabel#menuBarQuotaPlan {{ color: {tokens.MENUBAR_PLAN}; font-size: {tokens.MENUBAR_FONT_TINY}px;"
-            " font-weight: 700; }"
+            " font-weight: 600; }"
             f"QLabel#menuBarQuotaWindowLabel {{ color: {tokens.MENUBAR_TEXT};"
             f" font-size: {tokens.MENUBAR_FONT_BODY}px; }}"
             f"QLabel#menuBarQuotaReset {{ color: {tokens.MENUBAR_TEXT_RESET};"
@@ -528,17 +527,39 @@ class MacLaunchAgent:
                 raise ValueError(
                     "另一版本的 BORING 控制台已设置登录后启动；请先在该版本中关闭。"
                 )
-            self._directory.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "Label": self._label,
-                "ProgramArguments": list(self._program_arguments),
-                "RunAtLoad": True,
-            }
-            temporary = self.path.with_suffix(".plist.tmp")
-            temporary.write_bytes(plistlib.dumps(payload, sort_keys=True))
-            temporary.replace(self.path)
+            self._write()
         elif self.path.exists():
             self.path.unlink()
+
+    def heal(self) -> bool:
+        """Repoint this build's own login item left by packaged 0.2.x.
+
+        0.2.x wrote Nuitka's nonexistent "<MacOS>/python", so the switch looked
+        on but nothing started at login. Only a missing program inside this
+        very app bundle is rewritten; another copy, a DIY
+        build's label or an unreadable file is left alone. True if rewritten.
+        """
+        try:
+            payload = plistlib.loads(self.path.read_bytes())
+        except (OSError, ValueError):  # missing or not a plist
+            return False
+        arguments = payload.get("ProgramArguments") if isinstance(payload, dict) else None
+        if not (isinstance(arguments, list) and arguments and isinstance(arguments[0], str)
+                and stale_program_in_bundle(arguments[0], self._program_arguments[0])):
+            return False
+        self._write()
+        return True
+
+    def _write(self) -> None:
+        self._directory.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "Label": self._label,
+            "ProgramArguments": list(self._program_arguments),
+            "RunAtLoad": True,
+        }
+        temporary = self.path.with_suffix(".plist.tmp")
+        temporary.write_bytes(plistlib.dumps(payload, sort_keys=True))
+        temporary.replace(self.path)
 
 
 class PromptBackgroundController(QObject):
@@ -559,6 +580,7 @@ class PromptBackgroundController(QObject):
         claude_usage_monitor: ClaudeUsageMonitor | None = None,
         language_manager: LanguageManager | None = None,
         build_origin: str = "official",
+        dev_build: bool = False,
         platform: str | None = None,
         parent: QObject | None = None,
     ) -> None:
@@ -578,6 +600,7 @@ class PromptBackgroundController(QObject):
         self._claude_usage_monitor = claude_usage_monitor
         self._language_manager = language_manager
         self._custom_build = build_origin != "official"
+        self._dev_build = dev_build
         self._codex_usage_snapshot = (
             codex_usage_monitor.snapshot
             if codex_usage_monitor is not None
@@ -604,6 +627,7 @@ class PromptBackgroundController(QObject):
         self._tray_refresh_usage: QPushButton | None = None
         self._tray_show_console: QAction | None = None
         self._tray_quit_helper: QAction | None = None
+        self._tray_background: QAction | None = None
         self._helper_online = False
         self._helper_state_label = "助手离线"
         self._helper_status_message = "助手离线；等待设备连接"
@@ -727,22 +751,26 @@ class PromptBackgroundController(QObject):
         self._window.hide()
         if self._tray is not None:
             self._tray.showMessage(
-                (
-                    "BORING 主机自动化助手在线"
-                    if self._helper_online
-                    else "BORING 主机自动化助手尚未就绪"
-                ),
-                self._helper_status_message,
+                self.display_name(),
+                translate_ui_text(self._helper_status_message),
                 QSystemTrayIcon.MessageIcon.Information,
                 2500,
             )
         return True
 
     def notify_failure(self, title: str, message: str) -> None:
+        """The notice is titled with the Console's name; `title` leads the text."""
         if self._tray is not None:
             self._tray.showMessage(
-                title, message, QSystemTrayIcon.MessageIcon.Warning, 5000,
+                self.display_name(), f"{title}\n{message}",
+                QSystemTrayIcon.MessageIcon.Warning, 5000,
             )
+
+    def display_name(self) -> str:
+        """Same name as the window title and the Start menu entry, DIY included."""
+        return translated_display_name(
+            translate_ui_text, official=not self._custom_build, dev_build=self._dev_build,
+        )
 
     def show_window(self) -> None:
         if self._window is None:
@@ -841,6 +869,16 @@ class PromptBackgroundController(QObject):
             action.setData(display)
             action.triggered.connect(lambda _checked=False, value=display: self.set_menu_bar_display(value))
             self._menu_bar_display_actions.addAction(action)
+        if self._platform != "darwin":
+            # The console window shows no menu bar here, so its one
+            # helper switch that works on Windows moves into the tray menu.
+            background = QAction(translate_ui_text("关闭窗口后在菜单栏运行"), menu)
+            background.setObjectName("trayBackgroundAction")
+            background.setCheckable(True)
+            background.setChecked(self._background_enabled)
+            background.toggled.connect(self.set_background_enabled)
+            menu.addAction(background)
+            self._tray_background = background
         menu.addSeparator()
         menu.addAction(quit_action)
         self._tray_menu = menu
@@ -858,13 +896,9 @@ class PromptBackgroundController(QObject):
                 self._native_claude_status_item.hide()
                 self._native_claude_status_item = None
             tray = QSystemTrayIcon(self)
-            from PySide6.QtWidgets import QStyle
-            tray.setIcon(self._application.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon))
-            tray.setToolTip(
-                translate_ui_text(
-                    "BORING 控制台 DIY" if self._custom_build else "BORING 控制台"
-                )
-            )
+            # The Console's own icon, the one the .exe and the windows carry.
+            tray.setIcon(application_tray_icon())
+            tray.setToolTip(self.display_name())
             tray.setContextMenu(menu)
             tray.activated.connect(
                 lambda reason: self.show_window()
@@ -904,8 +938,6 @@ class PromptBackgroundController(QObject):
             elif self._native_claude_status_item is not None:
                 self._native_claude_status_item.hide()
                 self._native_claude_status_item = None
-        elif self._tray is not None:
-            self._tray.setIcon(_menu_bar_usage_icon("AI 额度"))
         if self._tray_usage_panel is not None:
             self._tray_usage_panel.update_snapshots(
                 codex_snapshot,
@@ -986,11 +1018,12 @@ class PromptBackgroundController(QObject):
                 provider_name="Claude",
                 limit_id="claude",
             )
-            self._tray.setToolTip(
+            self._tray.setToolTip(tray_tooltip(
+                self.display_name(),
                 f"{_menu_bar_usage_label(self._codex_usage_snapshot)} · "
                 f"{claude_label} · "
-                f"{helper}"
-            )
+                f"{translate_ui_text(self._helper_state_label)}",
+            ))
 
     def _show_tray_menu(self) -> None:
         if self._tray_menu is not None:
@@ -1123,25 +1156,34 @@ def _remaining_percent(window: CodexQuotaWindow) -> str:
     return str(int(value)) if value.is_integer() else f"{value:.1f}"
 
 
-def _menu_bar_usage_icon(label: str) -> QIcon:
-    font = QFont("Helvetica Neue")
-    font.setPixelSize(13)
-    font.setWeight(QFont.Weight.DemiBold)
-    metrics = QFontMetrics(font)
-    logical_width = max(38, metrics.horizontalAdvance(label) + 12)
-    logical_height = 22
-    pixmap = QPixmap(logical_width, logical_height)
-    pixmap.fill(Qt.GlobalColor.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
-    painter.setFont(font)
-    painter.setPen(QColor("#000000"))
-    painter.drawText(
-        QRectF(0, 0, logical_width, logical_height),
-        Qt.AlignmentFlag.AlignCenter,
-        label,
-    )
-    painter.end()
-    icon = QIcon(pixmap)
-    icon.setIsMask(True)
+# Windows draws tray icons 16 px at 100 %, 20 at 125 %, 24 at 150 %, 32 at 200 %
+# (40 and 48 for larger scales and the overflow flyout).
+TRAY_ICON_SIZES = (16, 20, 24, 32, 40, 48)
+# NOTIFYICONDATA keeps 127 characters of the hover text; Qt cuts the rest.
+TRAY_TOOLTIP_LIMIT = 127
+
+
+def application_tray_icon() -> QIcon:
+    """The Console icon for the system tray, sharp at every Windows scale.
+
+    The .ico the installer and the .exe use has 16, 24, 32 and 48; the sizes it
+    lacks (20, 40) are scaled down from the 1024 px PNG the windows use. DIY
+    builds ship the same icon files.
+    """
+    assets = files("controller_config.assets")
+    icon = QIcon(str(assets.joinpath("boring-console-icon.ico")))
+    have = {size.width() for size in icon.availableSizes()}
+    source = QPixmap(str(assets.joinpath("boring-console-icon.png")))
+    for size in TRAY_ICON_SIZES:
+        if size not in have and not source.isNull():
+            icon.addPixmap(source.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio,
+                                         Qt.TransformationMode.SmoothTransformation))
     return icon
+
+
+def tray_tooltip(name: str, details: str, limit: int = TRAY_TOOLTIP_LIMIT) -> str:
+    """Name on the first line, usage and helper state on the second, within `limit`."""
+    room = limit - len(name) - 1
+    if len(details) > room:
+        details = details[: max(0, room - 1)].rstrip(" ·") + "…"
+    return f"{name}\n{details}"

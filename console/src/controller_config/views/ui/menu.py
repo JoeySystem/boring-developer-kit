@@ -72,8 +72,17 @@ class Menu(QMenu):
         self.ensurePolished()
         size = self.sizeHint()
         corner = anchor.mapToGlobal(QPoint(anchor.width(), anchor.height() + tokens.MENU_GAP))
+        self._card_placed = True
         self.popup(QPoint(corner.x() - size.width() + tokens.MENU_SHADOW_RIGHT,
                           corner.y() - tokens.MENU_SHADOW_TOP))
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt virtual method
+        """exec(point), a button's own menu and submenus place the window's corner at
+        the point; the window has a shadow margin, so move it to put the card there."""
+        super().showEvent(event)
+        if not getattr(self, "_card_placed", False):
+            self.move(self.pos() - QPoint(tokens.MENU_SHADOW_LEFT, tokens.MENU_SHADOW_TOP))
+        self._card_placed = False
 
     # -- painting --------------------------------------------------------------
 

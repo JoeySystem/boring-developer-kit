@@ -32,10 +32,36 @@ RIGHT_CTRL = 228
 RIGHT_ALT = 230  # Right Option on macOS
 RIGHT_GUI = 231
 
-# The current default start/stop key for software that records its own
-# shortcut (A-16: change it here only).
-DEFAULT_VOICE_USAGE = F13
-DEFAULT_VOICE_ACTION = {"type": "key_gesture", "usage": DEFAULT_VOICE_USAGE, "double_usage": ENTER}
+# The generic default voice key (: change it here only). It is the
+# firmware factory Key 8 since 20261030.01 (config_store.c
+# POWER_V2_VOICE_*, default_config_matrix12_power_v2.json) and what the
+# shipping tool writes (firmware-provisioner voice_key.py): a click sends
+# Right Option (macOS) / Right Alt (Windows) + Space, a double click sends
+# Enter. Console used to default to F13 here, so "设置语音键" wrote a value
+# that no longer matched a factory device.
+DEFAULT_VOICE_USAGE = SPACE
+DEFAULT_VOICE_MODIFIERS = (RIGHT_ALT,)
+DEFAULT_VOICE_ACTION = {
+    "type": "key_gesture", "usage": DEFAULT_VOICE_USAGE,
+    "modifiers": list(DEFAULT_VOICE_MODIFIERS), "double_usage": ENTER,
+}
+
+# WeChat input method and Typeless are told to listen for F13 (their guides
+# below ask the user to set F13 in the app); that is their own value, not the
+# generic default, so it stays F13.
+F13_VOICE_ACTION = {"type": "key_gesture", "usage": F13, "double_usage": ENTER}
+
+# Key 8 exactly as the firmware ships it, byte for byte (short name included),
+# so a Key 8 Console sets back to the factory gesture is the factory value
+# again and later firmware migrations treat it as untouched.
+FACTORY_KEY8_MAPPING = {
+    "control_id": "key.8",
+    "short_name": "Voice/Send",
+    "action": {
+        "type": "key_gesture", "usage": SPACE, "modifiers": [RIGHT_ALT],
+        "double_usage": ENTER, "double_modifiers": [],
+    },
+}
 
 
 def host_platform(platform: str | None = None) -> str:
@@ -84,7 +110,7 @@ SOFTWARE: tuple[VoiceSoftware, ...] = (
     VoiceSoftware(
         "wechat", "微信输入法", frozenset({MACOS}),
         presets={MACOS: VoicePreset(
-            DEFAULT_VOICE_ACTION,
+            F13_VOICE_ACTION,
             "设备单击 F13 启停微信输入法语音、双击发送 Enter。",
             "在 Mac 选中微信输入法，并在“语音输入”设置中把“启动语音输入”设为 F13；"
             "按系统提示允许辅助功能和麦克风。退出其他同样响应 F13 的语音软件。",
@@ -96,7 +122,7 @@ SOFTWARE: tuple[VoiceSoftware, ...] = (
     VoiceSoftware(
         "typeless", "Typeless", frozenset({MACOS, WINDOWS}),
         presets={platform: VoicePreset(
-            DEFAULT_VOICE_ACTION,
+            F13_VOICE_ACTION,
             "设备单击 F13 启停 Typeless 听写、双击发送 Enter。",
             "在 Typeless 设置的“Keyboard shortcuts → Dictate”中点“Add another”，按设备语音键录入 F13；"
             "原来的快捷键可以保留。允许麦克风等权限，并退出其他同样响应 F13 的语音软件。",

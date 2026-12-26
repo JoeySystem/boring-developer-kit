@@ -1,4 +1,4 @@
-"""SH-005: skip the Bluetooth GET_CONFIG when the device's configuration is
+"""support case: skip the Bluetooth GET_CONFIG when the device's configuration is
 already saved on this computer, and time each connection step."""
 
 from __future__ import annotations

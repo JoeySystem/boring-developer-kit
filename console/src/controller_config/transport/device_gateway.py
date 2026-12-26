@@ -37,7 +37,7 @@ class DeviceGateway(QObject):
         config_cache: object | None = None,
     ) -> None:
         super().__init__(parent)
-        # SH-005: the last confirmed configuration per authenticated device.
+        # support case: the last confirmed configuration per authenticated device.
         # Workers read it during the handshake; MainViewModel writes it.
         self.config_cache = config_cache
         self._usb = usb_gateway or SerialGateway(

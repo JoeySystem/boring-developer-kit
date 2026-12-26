@@ -30,6 +30,21 @@ def voice_provider_key(serial=None, profile_id=None, mode="normal"):
     return "ui/voice_input_software"
 
 
+def voice_provider(settings, serial=None, profile_id=None, mode="normal", default="other"):
+    """The chosen voice software for this scope.
+
+    Codex mode and the shared key-8 voice fall back to the one global choice
+    when they have none of their own, as Console 0.2.1 did; 0.3.0
+    had lost that, so upgraded users saw "其他".
+    """
+    if settings is None:
+        return default
+    selected = settings.value(voice_provider_key(serial, profile_id, mode), "")
+    if not selected and mode in {"codex", "global"}:
+        selected = settings.value(voice_provider_key(), "")
+    return selected or default
+
+
 def confirmed_voice_choice(settings, serial, profile_id, *, mode="codex"):
     """Last device-read shortcut and its confirmed input software, not a draft."""
     if settings is None:
@@ -95,7 +110,7 @@ def voice_draft_is_scoped(config, snapshot, control, mode="normal"):
 def voice_trial(settings, serial, profile_id, control, action, *, mode="normal"):
     control = f"codex/{control}" if mode == "codex" else control
     record = _trials(settings).get(f"{serial}/{profile_id}/{control}")
-    provider = settings.value(voice_provider_key(serial, profile_id, mode), "other") if settings is not None else "other"
+    provider = voice_provider(settings, serial, profile_id, mode)
     if (isinstance(record, dict) and record.get("action") == _gesture(action)
             and record.get("provider") == provider):
         return record
@@ -113,7 +128,7 @@ def voice_trial_state(settings, serial, profile_id, control, action, *, mode="no
     record = _trials(settings).get(f"{serial}/{profile_id}/{scoped_control}")
     if not isinstance(record, dict):
         return "none"
-    provider = settings.value(voice_provider_key(serial, profile_id, mode), "other") if settings is not None else "other"
+    provider = voice_provider(settings, serial, profile_id, mode)
     if record.get("action") == _gesture(action) and record.get("provider") == provider:
         return "valid"
     return "stale"
@@ -127,9 +142,7 @@ def remove_voice_trial(settings, serial, profile_id, control, action, provider=N
     key = f"{serial}/{profile_id}/{scoped_control}"
     records = _trials(settings)
     record = records.get(key)
-    expected_provider = provider or settings.value(
-        voice_provider_key(serial, profile_id, mode), "other"
-    )
+    expected_provider = provider or voice_provider(settings, serial, profile_id, mode)
     if not (isinstance(record, dict)
             and record.get("action") == _gesture(action)
             and record.get("provider") == expected_provider):

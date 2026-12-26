@@ -19,6 +19,11 @@ machines. Screenshots are not committed. Run from software/configurator:
     .venv/bin/python tools/console_ui_snapshots.py capture --out /tmp/head
     .venv/bin/python tools/console_ui_snapshots.py compare /tmp/base /tmp/head --report /tmp/report.md
 
+Window base: offscreen has no macOS glass, so by default the window base is an
+approximation of it (GLASS_BACKDROP under the console's own 40 % tint), close to
+what the Mac shows on screen, and each window shot says so in small grey text at
+its bottom-left ("底色为近似毛玻璃"). `--solid-base` keeps the old solid SURFACE_BASE.
+
 Known gaps (offscreen limits): the Qt Quick 3D device model renders empty,
 the connection terminal renders blank, and the voice-key dialogs do not open
 in the demo state.
@@ -39,6 +44,12 @@ LANGUAGES = ("zh_CN", "en_US", "ja_JP")
 WIDE = (1280, 800)
 SCREEN = (1600, 1000)
 SETTLE_MS = 900
+# Offscreen stand-in for the macOS window glass. The Mac
+# real screen measured #30302F with the console's SHELL_TINT (28,27,25 at 40 %)
+# on top, so the glass under it is about (61,62,62). It is an approximation: the
+# real glass follows the desktop behind the window.
+GLASS_BACKDROP = (61, 62, 62)
+
 # Demo states other than "ready"; each is one screenshot of the whole window.
 STATES = ("no-device", "read-failed", "incompatible", "read-only", "authenticity-failed")
 
@@ -68,7 +79,7 @@ def _isolate(workdir: Path) -> None:
 class _Session:
     """One demo window plus the helpers that save its evidence."""
 
-    def __init__(self, out: Path, workdir: Path, language: str) -> None:
+    def __init__(self, out: Path, workdir: Path, language: str, *, glass: bool = False) -> None:
         from PySide6.QtCore import QSettings, QStandardPaths, QTimer
         from PySide6.QtWidgets import QApplication
 
@@ -76,6 +87,8 @@ class _Session:
         QSettings.setDefaultFormat(QSettings.IniFormat)
         QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, str(workdir / "settings"))
         self.app = QApplication.instance() or QApplication([])
+        from controller_config.style.qt_style import apply_console_look
+        apply_console_look(self.app)
         self.app.setOrganizationName("BORING-snapshots")
         self.app.setApplicationName("console-ui-snapshots")
 
@@ -92,6 +105,7 @@ class _Session:
 
         self.out = out
         self.workdir = workdir
+        self.glass = glass
         self.census: dict[str, list[dict]] = {}
         self.dialog_count = 0
         self.warnings: list[str] = []
@@ -110,9 +124,14 @@ class _Session:
         QTest.qWait(ms)
 
     def save(self, widget, name: str) -> None:
+        from PySide6.QtWidgets import QMainWindow
+
         _freeze_animations(widget)
         self.wait(250)
-        widget.grab().save(str(self.out / "shots" / f"{name}.png"))
+        image = widget.grab()
+        if self.glass and isinstance(widget, QMainWindow):
+            _mark_glass(image)
+        image.save(str(self.out / "shots" / f"{name}.png"))
         self.census[name] = _census(widget)
         print(f"saved {name} {widget.width()}x{widget.height()}", flush=True)
 
@@ -366,9 +385,9 @@ def _dialogs(session: _Session, vm, window) -> None:
             window.findChild(getattr(settings_wall, tile_name))._open_details()
         return run
 
+    # The control picker and the Codex usage dialog were removed from the window
+    # (the Mode page and the settings wall took them over); they are no longer listed.
     dialogs = (
-        ("mode-controls", on_overview(window._show_mode_controls)),
-        ("codex-usage", on_overview(window._show_codex_usage)),
         ("ble-name", on_overview(window._open_ble_name_editor)),
         ("ble-slots", on_overview(lambda: window._show_ble_slots(vm.model.snapshot, vm.model.state))),
         ("ai-setup", on_overview(window._show_ai_setup)),
@@ -388,7 +407,63 @@ def _dialogs(session: _Session, vm, window) -> None:
             print(f"FAILED {tag}", flush=True)
 
 
-def capture(out: Path, language: str, *, style_only: bool = False) -> int:
+GLASS_NOTE = "底色为近似毛玻璃"
+
+
+def _mark_glass(image) -> None:
+    """Say on the window shot itself that its base is the glass stand-in."""
+    from PySide6.QtGui import QColor, QFont, QPainter
+
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+    font = QFont()
+    font.setPixelSize(10)
+    painter.setFont(font)
+    painter.setPen(QColor(239, 234, 224, 110))
+    painter.drawText(14, round(image.height() / image.devicePixelRatio()) - 8, GLASS_NOTE)
+    painter.end()
+
+
+def _use_glass_backdrop() -> None:
+    """Paint every console window as if the macOS glass were behind it.
+
+    The window takes the same path as on a Mac with glass installed (transparent
+    frame, the 40 % tint over the root); only the glass itself is a fixed grey.
+    """
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QColor, QPainter, QPainterPath
+    from PySide6.QtWidgets import QFrame
+    from controller_config.style import tokens
+    from controller_config.views import main_window
+
+    def install_glass(window) -> None:
+        window._macos_vibrancy_enabled = True
+        window._showing_full_screen_look = False
+        radius = float(tokens.RADIUS_WINDOW)
+        window.centralWidget().set_corner_radius(radius)
+        frame = window.findChild(QFrame, "consoleFrame")
+        frame.setProperty("nativeGlass", True)
+        frame.setProperty("squareCorners", False)
+        frame.style().unpolish(frame)
+        frame.style().polish(frame)
+        window.centralWidget().update()
+
+    root_paint = main_window._DottedRoot.paintEvent
+
+    def paint_over_glass(widget, event) -> None:
+        painter = QPainter(widget)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        shape = QPainterPath()
+        shape.addRoundedRect(QRectF(widget.rect()), widget._corner_radius, widget._corner_radius)
+        painter.fillPath(shape, QColor(*GLASS_BACKDROP))
+        painter.end()
+        root_paint(widget, event)
+
+    main_window.MainWindow._install_macos_vibrancy = install_glass
+    main_window._DottedRoot.paintEvent = paint_over_glass
+
+
+def capture(out: Path, language: str, *, style_only: bool = False, glass: bool = True) -> int:
     out.mkdir(parents=True, exist_ok=True)
     (out / "shots").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="console-ui-snapshots-") as directory:
@@ -396,7 +471,9 @@ def capture(out: Path, language: str, *, style_only: bool = False) -> int:
         _isolate(workdir)
         from controller_config.qt_bootstrap import prepare_qt_platform_plugins
         prepare_qt_platform_plugins()
-        session = _Session(out, workdir, language)
+        if glass:
+            _use_glass_backdrop()
+        session = _Session(out, workdir, language, glass=glass)
 
         gateway, vm, window = session.open_window("ready")
         (out / "style.json").write_text(
@@ -422,6 +499,8 @@ def capture(out: Path, language: str, *, style_only: bool = False) -> int:
             json.dumps(session.census, ensure_ascii=False, indent=1, sort_keys=True), encoding="utf-8")
         (out / "meta.json").write_text(json.dumps({
             "language": language, "screen": SCREEN, "wide": WIDE,
+            "window_base": ("approximate macOS glass: GLASS_BACKDROP under SHELL_TINT"
+                            if glass else "solid SURFACE_BASE"),
             "shots": len(list((out / "shots").glob("*.png"))),
             "warnings": session.warnings,
         }, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -552,6 +631,8 @@ def main(argv: list[str] | None = None) -> int:
     capture_parser = commands.add_parser("capture", help="截全部页面、状态和对话框")
     capture_parser.add_argument("--out", type=Path, required=True)
     capture_parser.add_argument("--language", choices=LANGUAGES, default="zh_CN")
+    capture_parser.add_argument("--solid-base", action="store_true",
+                                help="窗口底用原来的实色，不模拟毛玻璃")
     style_parser = commands.add_parser("dump-style", help="只导出样式表")
     style_parser.add_argument("--out", type=Path, required=True)
     compare_parser = commands.add_parser("compare", help="对比两次 capture")
@@ -560,7 +641,7 @@ def main(argv: list[str] | None = None) -> int:
     compare_parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "capture":
-        return capture(args.out, args.language)
+        return capture(args.out, args.language, glass=not args.solid_base)
     if args.command == "dump-style":
         return capture(args.out, "zh_CN", style_only=True)
     return compare(args.base, args.head, args.report)

@@ -131,6 +131,11 @@ def measure(window, page: str, state: str, size, language) -> Result:
             elif widget.is_clamped():
                 result.folded.append(name(widget))
             continue
+        if callable(getattr(widget, "text_fits", None)):
+            # Labels that shrink their own text to fit (settings_wall._TileTitle) say so themselves.
+            if not widget.text_fits():
+                result.cut.append(f"放不下 {name(widget)}")
+            continue
         if isinstance(widget, QLabel):
             if widget.textFormat() == widget.textFormat().RichText or not widget.pixmap().isNull():
                 continue
@@ -251,7 +256,93 @@ def calibration_states():
     ]
 
 
-PAGES = {"firmware": firmware_states, "joystick": calibration_states}
+# Undo steps a state's setup leaves for run() to call when that state is done.
+_AFTER_STATE: list = []
+
+
+def update_states():
+    """设置 → 更新, the 电脑软件 card of an official build in every state its message line has.
+
+    A fake updater in this process only: nothing is checked, downloaded or installed, and the
+    recovery record lives in a temporary folder (unfinished_update="" leaves AppData alone).
+    """
+    import tempfile
+    from PySide6.QtCore import QObject, Signal
+    from controller_config.build_identity import BuildIdentity
+    try:   # 0.3.4 on; the study also runs against older sources to compare (windows-ui-fit.yml)
+        from controller_config.desktop_update_windows import LAUNCH_FAILED_MESSAGE
+    except ImportError:
+        LAUNCH_FAILED_MESSAGE = None
+    from controller_config.update_recovery import UpdateRecoveryStore
+    from controller_config.desktop_update import UpdateStatus
+    from controller_config.views.desktop_update import DesktopUpdateUi
+
+    class Updater(QObject):
+        changed = Signal(object)
+
+        def __init__(self):
+            super().__init__()
+            self.status = UpdateStatus(state="idle")
+
+        def publish(self, state, **values):
+            self.status = UpdateStatus(state=state, **values)
+            self.changed.emit(self.status)
+
+        def check(self): pass
+        def download(self): pass
+        def retry(self): pass
+        def cancel(self): pass
+        def install(self): pass
+        def shutdown(self): pass
+
+    def state(name, user_operation=False, **values):
+        def setup(_vm, window):
+            # A failure the user started also says so in a dialog; the study looks at the card.
+            import controller_config.views.desktop_update as module
+            saved = module.notice.notify, module.notice.choose
+            module.notice.notify = lambda *_args, **_kwargs: None
+            module.notice.choose = lambda *_args, **_kwargs: "cancel"
+            _AFTER_STATE.append(lambda: setattr(module.notice, "notify", saved[0])
+                                or setattr(module.notice, "choose", saved[1]))
+            folder = tempfile.mkdtemp(prefix="boring-fit-study-")
+            identity = BuildIdentity("official")
+            window._build_identity = identity
+            store = UpdateRecoveryStore(Path(folder) / "recovery.json")
+            try:
+                ui = DesktopUpdateUi(window, store=store, build_identity=identity, unfinished_update="")
+            except TypeError:   # older sources keep no unfinished-update record
+                ui = DesktopUpdateUi(window, store=store, build_identity=identity)
+            window._desktop_update_ui = ui
+            updater = Updater()
+            ui.attach(updater)
+            ui._user_operation = user_operation
+            if name != "idle":
+                updater.publish(name, **values)
+        return setup
+
+    states = [
+        ("没有消息", state("idle")),
+        ("有新版本", state("available", version="0.3.5")),
+        ("下载中", state("downloading", version="0.3.5", received=25_200_000, total=157_600_000)),
+        ("准备好", state("ready", version="0.3.5")),
+        ("安装失败", state("failed", user_operation=True, version="0.3.5", retry_action="install",
+                          message="请从“应用程序”中的 BORING Console 启动后再检查更新。")),
+    ]
+    if LAUNCH_FAILED_MESSAGE is not None:
+        states.append(("无法启动更新程序", state("ready", version="0.3.5", retry_action="install",
+                                                message=LAUNCH_FAILED_MESSAGE)))
+    return states
+
+
+def settings_states():
+    """The other settings walls as they open: fixed-size tiles full of wrapped notes."""
+    return [("平时", lambda vm, w: None)]
+
+
+PAGES = {"firmware": firmware_states, "joystick": calibration_states, "updates": update_states,
+         "device": settings_states, "ai": settings_states, "system": settings_states}
+# Sections of the settings page rather than pages of their own.
+SETTINGS_SECTIONS = {"updates", "device", "ai", "system"}
 
 
 def run(sizes=SIZES, languages=LANGUAGES, pages=tuple(PAGES), shots: Path | None = None, app=None,
@@ -262,6 +353,8 @@ def run(sizes=SIZES, languages=LANGUAGES, pages=tuple(PAGES), shots: Path | None
 
     prepare_qt_platform_plugins()
     app = app or QApplication.instance() or QApplication([])
+    from controller_config.style.qt_style import apply_console_look
+    apply_console_look(app)
     from controller_config.firmware_update import FirmwareUpdateTransaction
     from controller_config.joystick_calibration import CalibrationTransaction
     from controller_config.protocol.contract import Contract
@@ -270,6 +363,9 @@ def run(sizes=SIZES, languages=LANGUAGES, pages=tuple(PAGES), shots: Path | None
     from controller_config.views.main_window import MainWindow
 
     contract = Contract.load(ROOT.parent / "protocol")
+    screen = app.primaryScreen()
+    print(f"screen {screen.geometry().width()}x{screen.geometry().height()} logical, "
+          f"device pixel ratio {screen.devicePixelRatio()}, platform {app.platformName()}", file=sys.stderr, flush=True)
     results: list[Result] = []
     for page in pages:
         for name, setup in PAGES[page]():
@@ -283,9 +379,19 @@ def run(sizes=SIZES, languages=LANGUAGES, pages=tuple(PAGES), shots: Path | None
             deadline = time.monotonic() + 5
             while vm.model.snapshot is None and time.monotonic() < deadline:
                 _spin(app)
+            # First connection: the 3D connection page plays one search round and the found
+            # clip before the Mode page (design decision A1, about 3.4 s); measure after it.
+            deadline = time.monotonic() + 8
+            while window._connection_transition_model is not None and time.monotonic() < deadline:
+                _spin(app)
             try:
-                vm.navigate(page)
-                setup(vm, window)
+                if page in SETTINGS_SECTIONS:
+                    setup(vm, window)
+                    window._settings_section = page
+                    vm.navigate("settings")
+                else:
+                    vm.navigate(page)
+                    setup(vm, window)
                 _spin(app, 0.1)
                 for language in languages:
                     window._language_manager.set_language(language)
@@ -296,6 +402,10 @@ def run(sizes=SIZES, languages=LANGUAGES, pages=tuple(PAGES), shots: Path | None
                             window._fit_study_after(vm, window)
                             _spin(app, 0.05)
                         result = measure(window, page, name, size, language)
+                        content = window.centralWidget().size() if window.centralWidget() else window.size()
+                        if (window.width(), window.height()) != (size[0], size[1] + menu_bar):
+                            # A real screen smaller than the window: the numbers would be for another size.
+                            result.cut.append(f"窗口只开到 {window.width()}×{window.height()}（中心区 {content.width()}×{content.height()}）")
                         results.append(result)
                         if shots is not None:
                             shots.mkdir(parents=True, exist_ok=True)
@@ -306,9 +416,13 @@ def run(sizes=SIZES, languages=LANGUAGES, pages=tuple(PAGES), shots: Path | None
                 vm._firmware.replace_silently(FirmwareUpdateTransaction())
                 vm._calibration = CalibrationTransaction()
                 vm.shutdown()
+                # Close while the dialog stubs are still in place: closing on a staged update
+                # asks "更新已下载" in a modal dialog, which on Windows waits for a click forever.
                 window.close()
                 window.deleteLater()
                 _spin(app, 0.02)
+                while _AFTER_STATE:
+                    _AFTER_STATE.pop()()
     return results
 
 

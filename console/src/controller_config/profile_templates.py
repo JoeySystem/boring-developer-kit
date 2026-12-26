@@ -42,10 +42,19 @@ def agent_profile_mappings(
         windows=platform.startswith("win"),
     )
     if template_key == "workbuddy":
+        # WorkBuddy 5.11.3's own default shortcut table (Settings → 快捷键,
+        # read on the installed app). "唤起" is its global
+        # show/hide-window shortcut, so it also works from another app.
         assignments.update(
             {
+                "key.1": ("新建任务", _key(17, primary_modifier)),
+                "key.2": ("搜索", _key(14, primary_modifier)),
                 "key.4": ("发送", _key(40)),
-                "key.6": ("换行", _key(40, primary_modifier)),
+                "key.6": ("换行", _key(40, 225)),
+                "key.7": ("WorkBuddy", _key(26, 225, 226)),
+                "joystick.left": ("上一个任务", _key(47, primary_modifier)),
+                "joystick.right": ("下一个任务", _key(48, primary_modifier)),
+                "joystick.press": ("停止", _key(41)),
             }
         )
     elif template_key == "qwen-work":
@@ -96,6 +105,19 @@ def agent_profile_mappings(
                     "joystick.down": assignments["key.2"],
                     "joystick.left": ("切换侧边栏", _key(49, primary_modifier)),
                     "joystick.right": assignments["key.7"],
+                }
+            )
+        elif template_key == "workbuddy":
+            # Keys 1, 2 and 7 go dark below, so their shortcuts move to the
+            # joystick and the encoder press, the way qwen-work does it.
+            assignments.update(
+                {
+                    "joystick.up": assignments["key.1"],
+                    "joystick.down": assignments["key.2"],
+                    "joystick.left": ("上一个任务", _key(47, primary_modifier)),
+                    "joystick.right": ("下一个任务", _key(48, primary_modifier)),
+                    "joystick.press": ("停止", _key(41)),
+                    "encoder.press": assignments["key.7"],
                 }
             )
         for control_id in MATRIX12_AGENT_STATUS_KEYS:

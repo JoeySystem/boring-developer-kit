@@ -19,6 +19,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from controller_config.views.ui.button import Button
+from controller_config.views.ui.visibility import set_shown
 
 
 class Disclosure(Button):
@@ -31,6 +32,8 @@ class Disclosure(Button):
         self.setCheckable(True)
         # A link-like line: as wide as its words, at the left of its column.
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        self.toggled.connect(content.setVisible)
+        # Start state first, then follow the toggle: content is usually not in the window
+        # yet, and setVisible(True) would open it as a window of its own.
         self.setChecked(expanded)
-        content.setVisible(expanded)
+        set_shown(content, expanded)
+        self.toggled.connect(content.setVisible)

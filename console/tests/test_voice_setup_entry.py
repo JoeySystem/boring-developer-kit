@@ -173,7 +173,7 @@ def test_macos_doubao_commits_provider_and_trial_only_after_target_success(
     assert current.status.get('operating_mode', 'normal') == dialog._mode
     from controller_config.models import AppState
     assert vm.model.state is AppState.READY
-    assert not vm.write_transaction.blocks_editing
+    assert not vm.write_transaction.blocks_device_operations
     assert not vm.firmware_update.blocks_editing
     assert not vm.calibration.blocks_editing
     dialog._next.click()

@@ -34,6 +34,13 @@ from controller_config.protocol.bootstrap import COMMAND_DROPPED, BootstrapError
 FIRMWARE_COMMAND_PREFIX = "FW_"
 FIRMWARE_STATUS_POLL_MS = 200
 FIRMWARE_DEADLINE_MS = 15_000
+# A new image is confirmed by the device itself (clears rollback_pending) once
+# it has been USB-mounted and healthy for 10 s and a host session approved it
+# (firmware FIRMWARE_HEALTH_DWELL_MS, stability item 4); it only calls itself
+# stuck after 120 s. Once Console sees the new image running it waits this
+# long for that, like tools/firmware_update.py (60 s). The old
+# 15 s, counted from before the reboot, ran out during the dwell.
+FIRMWARE_CONFIRM_DEADLINE_MS = 60_000
 OTA_STATUS_POLL_INTERVAL_MS = 60_000
 NORMAL_STATUS_POLL_INTERVAL_MS = 500
 
@@ -60,6 +67,13 @@ class FirmwareUpdateController(QObject):
         self._set_status_poll_interval = set_status_poll_interval
         self._current_snapshot = current_snapshot
         self._transaction = FirmwareUpdateTransaction()
+        # The last FW_STATUS of this transaction, for 详情 when it fails.
+        self._last_status: FirmwareStatus | None = None
+        # The new image was seen running and the device's own confirmation is
+        # awaited: the deadline is then FIRMWARE_CONFIRM_DEADLINE_MS.
+        self._confirm_window_open = False
+        # A FAILED transaction is checked again at most once (reconcile_snapshot).
+        self._rechecked = False
         self.status_timer = QTimer(self)
         self.status_timer.setSingleShot(True)
         self.status_timer.setInterval(FIRMWARE_STATUS_POLL_MS)
@@ -76,6 +90,9 @@ class FirmwareUpdateController(QObject):
     def replace_silently(self, transaction: FirmwareUpdateTransaction) -> None:
         """Swap the model without publishing (tests and session resets)."""
         self._transaction = transaction
+
+    def _start_deadline(self, msec: int | None = None) -> None:
+        self.deadline.start(FIRMWARE_DEADLINE_MS if msec is None else msec)
 
     def set_transaction(self, transaction: FirmwareUpdateTransaction) -> None:
         if transaction == self._transaction:
@@ -103,6 +120,9 @@ class FirmwareUpdateController(QObject):
         if not isinstance(serial, str) or not serial:
             raise ValueError("设备没有返回可绑定的设备序列号")
         self._set_status_poll_interval(OTA_STATUS_POLL_INTERVAL_MS)
+        self._last_status = None
+        self._confirm_window_open = False
+        self._rechecked = False
         self.set_transaction(
             replace(
                 transaction,
@@ -167,7 +187,12 @@ class FirmwareUpdateController(QObject):
     ) -> None:
         self.status_timer.stop()
         self.deadline.stop()
+        self._confirm_window_open = False
         self._set_status_poll_interval(NORMAL_STATUS_POLL_INTERVAL_MS)
+        if state is FirmwareUpdateState.FAILED and not technical:
+            # Every failure says why (详情), even one no caller explained.
+            previous = self._transaction
+            technical = f"{previous.state.name} → FAILED：{previous.technical or message}"
         self.set_transaction(
             replace(
                 self._transaction,
@@ -196,7 +221,7 @@ class FirmwareUpdateController(QObject):
         if state is FirmwareUpdateState.PAUSED:
             self.deadline.stop()
         elif not self.deadline.isActive():
-            self.deadline.start()
+            self._start_deadline()
         self.set_transaction(
             replace(self._transaction, state=state, message=message, technical=technical, in_flight_size=0)
         )
@@ -230,6 +255,24 @@ class FirmwareUpdateController(QObject):
     def reconcile_snapshot(self, snapshot: DeviceSnapshot) -> None:
         transaction = self._transaction
         package = transaction.package
+        if self._may_have_succeeded(transaction, snapshot):
+            # It ended FAILED, but the same device is back on exactly this
+            # transaction's version and build_id: check once more whether the
+            # device has confirmed it, instead of offering a retry.
+            self._last_status = None
+            self._confirm_window_open = False
+            self._rechecked = True
+            self.set_transaction(
+                replace(
+                    transaction,
+                    state=FirmwareUpdateState.VERIFYING,
+                    message="设备运行的正是本次更新的版本和 build_id，正在核对运行分区和回滚状态",
+                )
+            )
+            self._start_deadline()
+            self._set_status_poll_interval(OTA_STATUS_POLL_INTERVAL_MS)
+            self._execute(firmware_status_command())
+            return
         if package is None or transaction.state not in {
             FirmwareUpdateState.PAUSED,
             FirmwareUpdateState.CHECKING,
@@ -245,6 +288,7 @@ class FirmwareUpdateController(QObject):
             self.finish(
                 FirmwareUpdateState.FAILED,
                 "重新连接的是另一台设备，已停止固件维护",
+                f"本次更新的设备序列号 {transaction.serial or '—'}，重新连接的设备 {serial or '—'}",
             )
             return
         try:
@@ -261,8 +305,10 @@ class FirmwareUpdateController(QObject):
                     message="设备已重连，正在核对运行版本、目标分区和回滚状态",
                 )
             )
-            if not self.deadline.isActive():
-                self.deadline.start()
+            # The reboot used up the reconnect wait: checking the device that
+            # is back now gets a deadline of its own.
+            self._confirm_window_open = False
+            self._start_deadline()
         else:
             self.set_transaction(
                 replace(transaction, state=FirmwareUpdateState.CHECKING, chunk_size=chunk_size)
@@ -297,11 +343,13 @@ class FirmwareUpdateController(QObject):
             self.finish(
                 FirmwareUpdateState.FAILED,
                 "收到固件维护响应，但本地软件包上下文已经丢失",
+                f"{command_name} 的响应到达时，事务（{transaction.state.name}）里没有固件包",
             )
             return
         try:
             if command_name == "FW_STATUS":
                 status = FirmwareStatus.from_payload(payload)
+                self._last_status = status
                 if transaction.abort_requested:
                     if status.state == "IDLE":
                         self.finish(
@@ -418,6 +466,11 @@ class FirmwareUpdateController(QObject):
                 self.finish(
                     FirmwareUpdateState.FAILED,
                     "重连读回的版本、build_id 或运行分区与本次更新不一致；更新未生效或已经回滚",
+                    f"本次更新：版本 {package.version}、build_id {package.build_id or '—'}、"
+                    f"运行分区 {transaction.target_partition or '—'}；"
+                    f"设备读回：版本 {versions.get('firmware') or '—'}、build_id {versions.get('build_id') or '—'}、"
+                    f"运行版本 {status.running_version or '—'}、运行分区 {status.running_partition or '—'}。"
+                    f"{status.summary()}",
                 )
             elif status.rollback_pending is False:
                 self.finish(
@@ -432,6 +485,7 @@ class FirmwareUpdateController(QObject):
             self.finish(
                 FirmwareUpdateState.FAILED,
                 "设备在维护过程中改变了目标 OTA 分区",
+                f"本次目标分区 {transaction.target_partition}，设备现在报告 {status.target_partition}",
             )
             return
         base = replace(transaction, target_partition=target, restart_failed=False)
@@ -445,6 +499,7 @@ class FirmwareUpdateController(QObject):
             self.finish(
                 FirmwareUpdateState.FAILED,
                 "设备报告固件维护失败；请检查原因后点击重新安装，再建立接收事务",
+                status.summary(),
             )
             return
         if status.state == "IDLE" or restart_failed:
@@ -467,10 +522,16 @@ class FirmwareUpdateController(QObject):
                 self.finish(
                     FirmwareUpdateState.FAILED,
                     "设备正在完成另一份固件，不能用当前软件包接管",
+                    f"设备上的固件：版本 {status.expected_version or '—'}、{status.expected_size} 字节；"
+                    f"所选软件包：版本 {package.version}、{package.size} 字节。{status.summary()}",
                 )
             return
         if not 0 <= status.received_size <= package.size:
-            self.finish(FirmwareUpdateState.FAILED, "设备返回的固件续传偏移无效")
+            self.finish(
+                FirmwareUpdateState.FAILED,
+                "设备返回的固件续传偏移无效",
+                f"received_size={status.received_size}，软件包 {package.size} 字节",
+            )
             return
         if status.state == "RECEIVING":
             self.set_transaction(
@@ -501,6 +562,9 @@ class FirmwareUpdateController(QObject):
         so its ACK/NACK already routes to handle_completed / handle_failed.
         Not implemented in this split: behaviour is unchanged.
         """
+        if not self._confirm_window_open:
+            self._confirm_window_open = True
+            self._start_deadline(FIRMWARE_CONFIRM_DEADLINE_MS)
         self.set_transaction(
             replace(self._transaction, message="新固件已运行，正在等待设备完成启动自检并取消回滚")
         )
@@ -543,7 +607,7 @@ class FirmwareUpdateController(QObject):
             )
         )
         if not self.deadline.isActive():
-            self.deadline.start()
+            self._start_deadline()
         self.status_timer.start()
 
     def _wait_for_reconnect(self) -> None:
@@ -555,7 +619,7 @@ class FirmwareUpdateController(QObject):
                 message="设备已完成镜像校验，等待重启后核对版本和 build_id",
             )
         )
-        self.deadline.start()
+        self._start_deadline()
 
     def poll_status(self) -> None:
         if self._transaction.state in {
@@ -569,6 +633,7 @@ class FirmwareUpdateController(QObject):
             self.finish(
                 FirmwareUpdateState.FAILED,
                 "设备未在期限内完成固件镜像校验",
+                f"{self.deadline.interval() // 1000} s 内设备没有完成校验；{self._last_status_text()}",
             )
         elif self._transaction.state is FirmwareUpdateState.WAITING_RECONNECT:
             self.set_transaction(
@@ -578,13 +643,35 @@ class FirmwareUpdateController(QObject):
                     message="尚未观察到设备自动重连，正在重新扫描并核对运行版本",
                 )
             )
-            self.deadline.start()
+            self._start_deadline()
             self.rescan_requested.emit()
         elif self._transaction.state is FirmwareUpdateState.VERIFYING:
             self.finish(
                 FirmwareUpdateState.FAILED,
                 "未在期限内确认新固件的运行分区和回滚状态；更新结果尚未确认",
+                f"{self.deadline.interval() // 1000} s 内设备没有确认新固件；{self._last_status_text()}",
             )
+
+    def _last_status_text(self) -> str:
+        status = self._last_status
+        return f"最后一次读回：{status.summary()}" if status is not None else "这段时间没有读到 FW_STATUS"
+
+    def _may_have_succeeded(self, transaction: FirmwareUpdateTransaction, snapshot: DeviceSnapshot) -> bool:
+        """A FAILED transaction that got as far as the reboot, and the same
+        device now reports exactly its version and build_id."""
+        package = transaction.package
+        versions = snapshot.versions
+        return (
+            transaction.state is FirmwareUpdateState.FAILED
+            and not self._rechecked
+            and package is not None
+            and bool(package.build_id)
+            and transaction.received_size >= package.size
+            and transaction.target_partition in {"ota_0", "ota_1"}
+            and snapshot.identity.get("serial") == transaction.serial
+            and versions.get("firmware") == package.version
+            and versions.get("build_id") == package.build_id
+        )
 
     def _on_command_failed(self, command_name: str, error: BootstrapError) -> None:
         if command_name in {"FW_BEGIN", "FW_DATA"} and error.error_name == "TRANSPORT_TIMEOUT":
@@ -608,7 +695,7 @@ class FirmwareUpdateController(QObject):
                     technical=error.technical,
                 )
             )
-            self.deadline.start()
+            self._start_deadline()
             self.rescan_requested.emit()
             return
         self.finish(

@@ -4,6 +4,7 @@ Console only: the firmware's pending light (FF6D00) stays on without blinking;
 the rhythm is borrowed from the device's two-buzz haptic (250 ms on, 300 ms
 off, 250 ms on; tokens.ATTENTION_BLINK_*). Only a change into "待处理" blinks:
 lights already pending when the page first shows them just stay on.
+Used by the Mode page's device and the 3D model (design decision D"按推荐": stay on like the device, blink twice when turning 待处理, everywhere).
 
 The host gives the colours it would show (`apply`) and a setter; during the
 blink this passes the same colours with the blinking keys switched off

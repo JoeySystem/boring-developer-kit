@@ -1,11 +1,22 @@
 """Runtime policy derived from the build origin bundled with the application."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.resources import files
 import json
 from pathlib import Path
 import re
+
+def translated_display_name(translate: Callable[[str], str], *, official: bool,
+                            dev_build: bool = False) -> str:
+    """The Console's name as the window title, the Windows tray and its notices show it."""
+    # Community build: its own name, never the official one.
+    name = translate("BORING 控制台") if official else "BORING Console Community"
+    if dev_build:
+        name = f"{name} {translate('开发版')}"
+    return name
+
 
 # Internal development packages (build switch BORING_CONSOLE_DEV_BUILD): a
 # label naming what is under test and the build date, e.g. 豆包联动 · 20261106.

@@ -21,15 +21,18 @@ from test_write_transaction import _ack, _active_status
 
 
 PRESET = {"type": "key_gesture", "usage": 104, "double_usage": 40}
+# What picking 语音输入 fills in: the firmware factory Key 8.
+DEFAULT = {"type": "key_gesture", "usage": 44, "modifiers": [230], "double_usage": 40}
 
 
 def confirm_shortcut(dialog, usage=None):
     """Act like a user recording an existing shortcut, then confirming it."""
     if dialog._shortcut_editors and (usage is not None or not dialog._custom_shortcut_chosen):
         editor = dialog._shortcut_editors[0][1]
-        editor._shortcut_recorder.shortcut_recorded.emit({
-            "type": "key", "usage": usage if usage is not None else dialog._requested_action["usage"],
-        })
+        shortcut = {"type": "key", "usage": usage if usage is not None else dialog._requested_action["usage"]}
+        if usage is None and dialog._requested_action.get("modifiers"):
+            shortcut["modifiers"] = list(dialog._requested_action["modifiers"])   # e.g. Right Alt + Space
+        editor._shortcut_recorder.shortcut_recorded.emit(shortcut)
     dialog._toggle_supported.setChecked(True)
 
 
@@ -70,14 +73,14 @@ def test_voice_preset_preserves_normal_shortcut_and_custom_send(qtbot, contract)
     editor.show()
     purpose = editor.findChild(QComboBox, "mappingPurpose")
     purpose.setCurrentIndex(1)
-    assert editor.action() == PRESET
+    assert editor.action() == DEFAULT
     assert editor.findChild(QWidget, "voiceInputSetup").isVisible()
     assert not editor._shortcut_recorder.isVisible()
     assert not editor.findChild(QWidget, "voiceShortcutDetails").isVisible()
     editor._send_recorder.shortcut_recorded.emit({"type": "key", "usage": 40, "modifiers": [227]})
-    assert editor.action() == {**PRESET, "double_modifiers": [227]}
+    assert editor.action() == {**DEFAULT, "double_modifiers": [227]}
     editor._voice_recorder.shortcut_recorded.emit({"type": "key", "usage": 231})
-    assert editor.action() == {**PRESET, "usage": 231, "double_modifiers": [227]}
+    assert editor.action() == {**PRESET, "usage": 231, "double_modifiers": [227]}  # the recorded key alone
     purpose.setCurrentIndex(0)
     assert editor.action() == original
     assert editor._shortcut_recorder.isVisible()
@@ -137,9 +140,9 @@ def test_voice_selection_one_apply_runs_existing_write_readback(session, qtbot, 
     window._onboarding_settings = QSettings(str(tmp_path / "voice.ini"), QSettings.IniFormat)
     original = copy.deepcopy(vm.draft.config)
     window.findChild(QComboBox, "mappingPurpose").setCurrentIndex(1)
-    expected = {**PRESET, "modifiers": []}
+    expected = dict(DEFAULT)
     if send_modifiers:
-        expected = {**PRESET, "modifiers": [], "double_modifiers": send_modifiers}
+        expected = {**DEFAULT, "double_modifiers": send_modifiers}
         window.findChild(ActionEditor)._send_recorder.shortcut_recorded.emit(
             {"type": "key", "usage": 40, "modifiers": send_modifiers})
     assert vm.draft.config == original  # Selecting a purpose does not write or save.
@@ -182,12 +185,10 @@ def test_voice_selection_one_apply_runs_existing_write_readback(session, qtbot, 
     # The readback row is hidden when the gesture rows already explain the preset.
     assert actual.isVisibleTo(window._current_mapping_card()) == bool(send_modifiers)
     bar = window.findChild(ModeStage).bar
-    if recover_unknown:
-        # Confirmed by the re-read after reconnecting, not by this write's readback.
-        assert bar.state().right == "synced"
-    else:
-        assert bar.state().right == "saved"
-        assert bar.status_text.text() == "已保存，去目标软件里试试"
+    # Read back the same (after reconnecting, too): written (autosave, design decision B).
+    assert vm.autosave.status.state.value == "written"
+    assert bar.state().right == "saved"
+    assert bar.status_text.text() == "已保存，去目标软件里试试"
     for profile in original["profiles"]:
         if profile["id"] != original["active_profile"]:
             assert profile in candidate["profiles"]
@@ -233,7 +234,7 @@ def test_unapplied_voice_edit_survives_refresh_and_reconnect(session, monkeypatc
     gateway.status_updated.emit({**snapshot.status, "battery": {"percent": 75}})
     gateway.disconnected.emit("test disconnect")
     gateway.snapshot_ready.emit(snapshot)
-    assert window.findChild(ActionEditor).action() == {**PRESET, "double_modifiers": [227]}
+    assert window.findChild(ActionEditor).action() == {**DEFAULT, "double_modifiers": [227]}
     assert window.findChild(QLineEdit, "mappingShortNameEditor").text() == "我的语音"
     assert not any(c.name == "SET_CONFIG" for c in gateway.commands)
 
@@ -245,7 +246,7 @@ def test_voice_edit_survives_firmware_downgrade_without_allowing_write(session, 
     old = replace(snapshot, capabilities={**snapshot.capabilities, "actions": [a for a in snapshot.capabilities["actions"] if a != "key_gesture"]})
     gateway.snapshot_ready.emit(old)
     editor = window.findChild(ActionEditor)
-    assert editor.action() == PRESET
+    assert editor.action() == DEFAULT
     assert not window.findChild(QPushButton, "applyMappingToDevice").isEnabled()
     assert window.findChild(QLabel, "voiceFirmwareNotice") is not None
     editor._shortcut_was_recorded({"type": "key", "usage": 44})

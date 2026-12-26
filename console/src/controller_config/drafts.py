@@ -6,7 +6,20 @@ from typing import Any
 
 from controller_config.models import DeviceSnapshot
 from controller_config.protocol.contract import ConfigEditorRules, Contract, ContractError
+from collections.abc import Callable
+
 from controller_config.protocol.framing import canonical_json_bytes
+
+# The Console offers at most this many screens: six
+# factory-sized screens fit the device's 16 KB. The device itself still takes
+# limits.profiles (8); one that already holds more keeps them all, readable and usable,
+# but no new one is offered until it is under the Console's number again.
+CONSOLE_MAX_PROFILES = 6
+
+# The words (临时文案, to be named): one for "too many
+# screens" and "no space" alike, and the write-time check for a config too big.
+NO_ROOM_FOR_PROFILE = "设备里放不下更多方案了，删掉一个再新建"
+CONFIG_TOO_BIG = "设备里放不下这份配置：已用 {size} 字节，上限 {limit} 字节。删掉一个方案或缩短名字后再保存。"
 
 
 @dataclass(frozen=True)
@@ -168,6 +181,39 @@ class LocalDraft:
 
     def rename_profile(self, profile_id: int | None, name: str) -> None:
         self.profile(profile_id)["name"] = name
+
+    @property
+    def profile_limit(self) -> int:
+        """How many screens the Console lets the device hold: CONSOLE_MAX_PROFILES shown,
+        or fewer when the device says so. The other computer's factory screen is kept
+        out of sight and does not count: the device may hold 7."""
+        return min(CONSOLE_MAX_PROFILES + self._hidden_defaults(), self.max_profiles)
+
+    def _hidden_defaults(self) -> int:
+        from controller_config.profile_labels import is_factory_profile
+        return max(0, sum(1 for p in self.profiles if is_factory_profile(p)) - 1)
+
+    def has_room_for(self, make: Callable[["LocalDraft"], object]) -> bool:
+        """Whether one more screen fits, before it is made: `make` adds it to a copy of
+        this draft exactly as that entry would (blank, save as, a template), and the
+        result must stay within profile_limit and the device's config_bytes."""
+        if len(self.profiles) >= self.profile_limit:
+            return False
+        trial = copy.deepcopy(self)
+        try:
+            make(trial)
+        except ValueError:
+            return False
+        return len(canonical_json_bytes(trial.config)) <= self.limits["config_bytes"]
+
+    def import_config(self, config: dict[str, Any], contract: Contract) -> None:
+        """Replace the draft with an imported config. It may not bring more screens than
+        the Console allows, unless it brings no more than the device already has."""
+        profiles = config.get("profiles") if isinstance(config, dict) else None
+        if (isinstance(profiles, list) and len(profiles) > self.profile_limit
+                and len(profiles) > len(self.profiles)):
+            raise ValueError(NO_ROOM_FOR_PROFILE)
+        self.replace_config(config, contract)
 
     def create_profile(self) -> int:
         profile_id = self._next_profile_id()
@@ -406,13 +452,32 @@ class LocalDraft:
         self.config = candidate
 
     def rebase_to_snapshot(self, snapshot: DeviceSnapshot, contract: Contract) -> None:
-        latest = LocalDraft.from_snapshot(snapshot, contract)
-        if latest.serial != self.serial or latest.hardware_id != self.hardware_id:
-            raise ValueError("不能把草稿重新绑定到另一台设备")
+        latest = self._latest_for(snapshot, contract)
         candidate = copy.deepcopy(self.config)
         errors = latest.validate_candidate(candidate, contract)
         if errors:
             raise ValueError(errors[0])
+        self._adopt_base(latest, candidate)
+
+    def advance_base(self, snapshot: DeviceSnapshot, contract: Contract, *, keep_edits: bool) -> None:
+        """A write was read back: the device now holds `snapshot`'s config.
+
+        keep_edits=False: this draft becomes that config (clean).
+        keep_edits=True: the user kept editing while it was written; keep
+        their newer config on top of the new base, still dirty, so autosave
+        writes it next (design decision 规矩 2). No validation here: an edit may be
+        half done; the next write validates it.
+        """
+        latest = self._latest_for(snapshot, contract)
+        self._adopt_base(latest, copy.deepcopy(self.config if keep_edits else latest.config))
+
+    def _latest_for(self, snapshot: DeviceSnapshot, contract: Contract) -> "LocalDraft":
+        latest = LocalDraft.from_snapshot(snapshot, contract)
+        if latest.serial != self.serial or latest.hardware_id != self.hardware_id:
+            raise ValueError("不能把草稿重新绑定到另一台设备")
+        return latest
+
+    def _adopt_base(self, latest: "LocalDraft", config: dict[str, Any]) -> None:
         self.schema_version = latest.schema_version
         self.base_generation = latest.base_generation
         self.base_digest = latest.base_digest
@@ -423,7 +488,7 @@ class LocalDraft:
         self.features = latest.features
         self.editor_rules = latest.editor_rules
         self._baseline = latest.confirmed_config
-        self.config = candidate
+        self.config = config
 
     def _next_profile_id(self) -> int:
         used_ids = {
@@ -431,8 +496,8 @@ class LocalDraft:
             for profile in self.profiles
             if isinstance(profile.get("id"), int) and not isinstance(profile.get("id"), bool)
         }
-        if len(used_ids) >= self.max_profiles:
-            raise ValueError(f"设备最多支持 {self.max_profiles} 个 Profile")
+        if len(used_ids) >= self.profile_limit:
+            raise ValueError(NO_ROOM_FOR_PROFILE)
         for profile_id in range(self.max_profiles):
             if profile_id not in used_ids:
                 return profile_id
@@ -611,7 +676,7 @@ class LocalDraft:
         config_limit = self.limits["config_bytes"]
         config_size = len(canonical_json_bytes(config))
         if config_size > config_limit:
-            errors.append(f"配置共 {config_size} 字节，超过 {config_limit} 字节限制")
+            errors.append(CONFIG_TOO_BIG.format(size=config_size, limit=config_limit))
         return tuple(dict.fromkeys(errors))
 
 

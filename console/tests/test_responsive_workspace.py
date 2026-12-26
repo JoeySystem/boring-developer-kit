@@ -68,7 +68,7 @@ def test_resize_retains_edit_and_scaled_key_hit_targets(session, qtbot):
         )
         stage = _stage(window)
         assert _visible_inside(stage.card(), outer.viewport())
-        assert _visible_inside(stage.bar.save, outer.viewport())
+        assert _visible_inside(stage.bar, outer.viewport())
         assert not window.findChild(QPushButton, "saveMappingDraft").isVisible()
         # The scaled key is still where the device draws it.
         device = stage.device

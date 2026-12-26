@@ -1,6 +1,6 @@
-# BORING 控制台社区源码 0.3.0
+# BORING 控制台社区源码 0.3.5
 
-随开发包 `v0.1.0-preview.11` 交付；SDK 1.1.0 / API 1.1。此目录是独立的社区适配源码，官方安装包见 [安装说明](../docs/install-console.md)。
+当前在仓库 main 上（`v0.1.0-preview.11` 开发包里是 0.3.0）；SDK 1.1.0 / API 1.1。此目录是独立的社区适配源码，官方安装包见 [安装说明](../docs/install-console.md)。
 
 ## 安装和运行
 
@@ -31,20 +31,35 @@ console/.venv/Scripts/python.exe -m controller_config --demo ready
 - 认证、配置确认和更新客户端源代码保留。源码开发态及原生包 production 策略沿用原设计；production 不接受测试根或缺失认证能力的设备。
 - 社区构建不能生成生产身份，不包含生产私钥或签发工具。
 - `firmware-source.json` 和 `app-update-source.json` 均未配置服务；源码构建不会加入官方应用更新渠道。维护包不在开发包中，官方导入要求有效的发布者签名。旧无签名维护 ZIP 不能直接通过此入口。
-- 0.3.0 为界面重做版（Mode / Prompt / Settings、方块墙、三步蓝牙连接、遇到问题提示词等）。社区版不含豆包联动（占位模块始终显示未运行）、3D 模型与连接动画、新手引导动画和内置恢复固件。具体范围见 [本轮变化](../docs/console-source.md)，自定义固件入口限制见 [固件维护边界](../docs/firmware-maintenance.md)。
+- 0.3.0 为界面重做版（Mode / Prompt / Settings、方块墙、三步蓝牙连接、遇到问题提示词等）；0.3.1～0.3.5 加了停手自动写入设备、固件更新误报修复、写入中断后续写等，见 [源码说明](../docs/console-source.md)。社区版不含豆包和 WorkBuddy 状态灯联动（占位模块始终显示未运行）、3D 模型与连接动画、新手引导动画、内置界面字体和内置恢复固件。具体范围见 [本轮变化](../docs/console-source.md)，自定义固件入口限制见 [固件维护边界](../docs/firmware-maintenance.md)。
 - 可交互设备示意由 Qt 简单绘制；不附 Blender/STEP 产品模型、官方图标、固件屏幕素材或 Companion 引导素材，文字引导保留。
 
 ## 测试与构建
 
-从仓库根目录运行定向回归（macOS 无窗口测试可在命令前设置 `QT_QPA_PLATFORM=offscreen:configfile=console/tests/offscreen.json`）：
+测试请**一个文件开一个进程**来跑，不要用一条 `pytest` 命令跑整套：几百个测试文件都在同一个进程里创建和销毁 Qt 窗口与子进程，跑到一部分时进程可能直接崩溃（SIGSEGV，栈在 QProcess 析构里），按文件分开跑就正常。从仓库根目录运行（macOS 无窗口测试用 `QT_QPA_PLATFORM=offscreen:configfile=console/tests/offscreen.json`）：
 
 ```bash
-console/.venv/bin/python -m pytest -q console/tests/test_device_auth.py console/tests/test_bootstrap.py console/tests/test_packaged_contract.py console/tests/test_extension_sdk.py console/tests/test_extension_platform.py console/tests/test_extension_proposals.py console/tests/test_digital_font.py console/tests/test_mode_page.py tests/test_public_materials.py
+for f in console/tests/test_*.py; do
+  QT_QPA_PLATFORM=offscreen:configfile=console/tests/offscreen.json console/.venv/bin/python -m pytest -q "$f" || echo "FAILED: $f"
+done
+console/.venv/bin/python -m pytest -q tests/test_public_materials.py
 ```
+
+Windows 对应命令：
+
+```powershell
+$env:QT_QPA_PLATFORM = "offscreen:configfile=console/tests/offscreen.json"
+Get-ChildItem console/tests/test_*.py | ForEach-Object {
+  console/.venv/Scripts/python.exe -m pytest -q $_.FullName
+  if ($LASTEXITCODE -ne 0) { Write-Host "FAILED: $($_.Name)" }
+}
+```
+
+只想快速检查认证、扩展和协议，可只跑其中几个文件，同样每个文件一条命令，例如 `console/tests/test_device_auth.py`、`test_extension_sdk.py`、`test_mode_page.py`。
 
 无窗口环境使用随测试提供的 1920×1200 虚拟屏幕，避免默认 800×800 屏幕限制大窗口布局测试。
 
-本轮实际结果与未验收项见 [验证记录](../docs/verification-sync-20261124.md)。源码测试、模拟事件、真实设备连接和实体按键触发分别记录。
+本轮实际结果与未验收项见 [验证记录](../docs/verification-sync-20261226.md)。源码测试、模拟事件、真实设备连接和实体按键触发分别记录。
 
 构建应用 wheel（仍需根目录协议与 SDK；不是独立安装包）：
 

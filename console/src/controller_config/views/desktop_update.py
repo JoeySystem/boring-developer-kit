@@ -1,4 +1,23 @@
-"""Non-modal update controls and the local workspace handoff across restart."""
+"""Non-modal update controls and the local workspace handoff across restart.
+
+No strip at the bottom of the window any more: nothing appears in the window's
+bottom corners. Where each reminder went:
+
+    有新版本 / 下载中 / 检查失败   the Settings tab, and the 电脑软件 card in
+                                  设置 → 更新: its status line (an orange triangle
+                                  on a failure), its corner pill (检查应用更新 /
+                                  下载更新 / 取消下载 / 重新检查 / 重启并更新) and
+                                  稍后提醒 next to the line
+    准备好了                       the card's pill turns into the orange 重启并更新;
+                                  away from 设置 → 更新 a banner slides in on the right
+    更新后留了草稿                 a banner on the right that stays: 恢复草稿, and
+                                  导出保留的工作区… in its ··· menu
+    恢复完                         a green-check banner that goes by itself
+    重启被拦下                     a dialog with the reason; its main button does
+                                  the concrete next step
+
+macOS (Sparkle) and Windows report through the same `UpdateStatus`, so both move.
+"""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -12,13 +31,7 @@ from xml.etree import ElementTree
 from PySide6.QtCore import QObject, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
-from PySide6.QtWidgets import (
-    QFileDialog,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QSizePolicy,
-)
+from PySide6.QtWidgets import QFileDialog, QLabel, QPushButton
 
 from controller_config.views.ui import notice
 from controller_config.build_identity import BuildIdentity
@@ -33,7 +46,51 @@ from controller_config.views.actions import ActionsPage
 from controller_config.views.workflows import WorkflowPage
 from controller_config.views.automation import AutomationEditingState, AutomationPage
 from controller_config.views.preferences_editor import PreferencesEditor
+from controller_config.style import tokens
+from controller_config.views.ui.banner import Banner
+from controller_config.views.ui.visibility import set_shown
+from controller_config.views.ui.menu import Menu
 from controller_config.views.ui.progress_ring import ProgressRing
+from controller_config.views.ui.status_icon import StatusIcon
+
+# The card's corner pill and the controls next to its status line (main_window builds them).
+CARD = 'desktopUpdateCard'
+CARD_ACTION = 'checkDesktopUpdate'
+CARD_SNOOZE = 'snoozeDesktopUpdate'
+CARD_MESSAGE = 'desktopUpdateInlineMessage'
+CARD_PROGRESS = 'desktopUpdateInlineProgress'
+CARD_FAILED = 'desktopUpdateInlineFailed'
+READY_BANNER = 'desktopUpdateReadyBanner'
+RECOVERY_BANNER = 'desktopUpdateRecoveryBanner'
+DONE_BANNER = 'desktopUpdateRecoveredBanner'
+LAUNCH_FAILED_BANNER = 'desktopUpdateLaunchFailedBanner'
+UNFINISHED_BANNER = 'desktopUpdateUnfinishedBanner'
+# Windows: where a hand install comes from when the in-app update cannot finish.
+OFFICIAL_DOWNLOAD_PAGE = 'https://boringconcept.com/guide/#download'
+
+NETWORK_REASON = '暂时连不上更新服务，请检查网络后重试。'
+# Windows says "检查更新失败：<the system's English reason>"; checking and downloading
+# fail for want of a network, so those get our sentence instead.
+_NETWORK_HEADS = {'检查更新失败', '更新下载失败'}
+
+
+def _has_cjk(text: str) -> bool:
+    return any('\u4e00' <= ch <= '\u9fff' for ch in text)
+
+
+def friendly_reason(message: str) -> str:
+    """Our own words for a failure: Sparkle and the network stack report in
+    English ("The request timed out."); a Chinese sentence keeps only its
+    Chinese part ("无法保存安装包：[Errno 28] …" → "无法保存安装包")."""
+    message = (message or '').strip()
+    if not message:
+        return ''
+    if not _has_cjk(message):
+        return NETWORK_REASON
+    head, sep, tail = message.partition('：')
+    if sep and not _has_cjk(tail):
+        return NETWORK_REASON if head in _NETWORK_HEADS else head
+    return message
 
 
 def _official_download_source(platform: str | None = None) -> dict:
@@ -97,6 +154,7 @@ class DesktopUpdateUi(QObject):
         official_network=None,
         url_opener=None,
         open_failure_notifier=None,
+        unfinished_update=None,
     ):
         super().__init__(window)
         self.window = window
@@ -126,44 +184,32 @@ class DesktopUpdateUi(QObject):
         self._manual_pending = False
         self._manual_result = None
         self._user_operation = False
-        self._footer_system_only = False
-        self._footer_replaced_on_system = False
-        self._inline_message_text = ''
-        self._inline_message_visible = False
-        self.row = window._desktop_update_footer
-        layout = QHBoxLayout(self.row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-        self.message = QLabel(objectName='desktopUpdateMessage')
-        self.message.setWordWrap(True)
-        self.message.setTextFormat(Qt.PlainText)
-        self.message.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.message.setProperty(SKIP_TRANSLATION_PROPERTY, True)
-        self.action = QPushButton(objectName='desktopUpdateAction')
-        self.action.clicked.connect(self.activate)
-        # 进度条点阵样式 定稿 v1: the small ring (36) in narrow places.
-        self.progress = ProgressRing(36)
-        self.progress.setObjectName('desktopUpdateProgress')
-        self.cancel_button = QPushButton('取消下载', objectName='cancelDesktopUpdate')
-        self.cancel_button.clicked.connect(lambda: self.updater.cancel())
-        self.restore_recovery = QPushButton('恢复草稿', objectName='restoreUpdateWorkspace')
-        self.restore_recovery.clicked.connect(self.restore_if_ready)
-        self.export_recovery = QPushButton('导出保留的工作区…', objectName='exportUpdateWorkspace')
-        self.export_recovery.clicked.connect(self.export_saved_workspace)
-        layout.addWidget(self.message, 1)
-        layout.addWidget(self.progress)
-        layout.addWidget(self.action)
-        layout.addWidget(self.cancel_button)
-        layout.addWidget(self.restore_recovery)
-        layout.addWidget(self.export_recovery)
-        self.snooze = QPushButton('稍后提醒', objectName='snoozeDesktopUpdate')
-        self.snooze.clicked.connect(self.snooze_update)
-        layout.addWidget(self.snooze)
+        self._text = ''
+        self._line_visible = False
+        self._action_text = '检查应用更新'
+        self._action_role = 'secondary'
+        self._action_enabled = True
+        self._action_visible = True
+        self._snooze_visible = False
+        self._failed = False
+        self._ready_banner: Banner | None = None
+        self._recovery_banner: Banner | None = None
+        self._ready_banner_closed = False
+        self._launch_failed_banner: Banner | None = None
+        self._launch_failed_banner_closed = False
+        if unfinished_update is None and sys.platform == 'win32':
+            from controller_config.desktop_update_windows import take_unfinished_update
+            unfinished_update = take_unfinished_update
+        self._unfinished_update = unfinished_update
+        self._restart_wait = QTimer(self)
+        self._restart_wait.setInterval(500)
+        self._restart_wait.timeout.connect(self._restart_when_free)
+        self._restart_wait_left = 0
         self._reminder_timer = QTimer(self)
         self._reminder_timer.setInterval(60000)
         self._reminder_timer.timeout.connect(lambda: self.show_status(self.status))
         self._restore_signal_connected = False
-        self.vm.changed.connect(self._refresh_footer_location)
+        self.vm.changed.connect(self.refresh_location)
         window._language_manager.language_changed.connect(lambda *_: self.show_status(self.status))
         try:
             self._pending = self.store.load()
@@ -178,6 +224,8 @@ class DesktopUpdateUi(QObject):
         self.show_status(self.status)
         if self._pending:
             QTimer.singleShot(0, self.restore_if_ready)
+        if self._unfinished_update is not None:
+            QTimer.singleShot(0, self._report_unfinished_update)
 
     def attach(self, updater):
         self.updater = updater
@@ -213,49 +261,42 @@ class DesktopUpdateUi(QObject):
         if self.restart_prepared and status.state in {'failed', 'ready', 'available', 'idle', 'current'}:
             self.restart_prepared = False
             self.window.setEnabled(True)
+        tr = self.window._language_manager.translate
         texts = {
             'unconfigured': '此安装包尚未配置在线更新。',
             'custom': '自定义版本不使用官方软件自动更新。',
             'dev': '开发版不检查、不下载软件更新。',
             'unavailable': '构建信息不可用，已停用软件更新。',
             'idle': '检查应用更新', 'checking': '正在检查应用更新…',
-            'current': '软件：当前已是最新版本', 'available': '控制台有更新 {version}',
+            'current': '软件：当前已是最新版本', 'available': '有新版本 {version}',
             'downloading': '正在下载 {version}，可继续使用',
             'verifying': '正在验证并准备更新…', 'ready': '更新已准备好，重启后生效',
             'installing': '正在重启并更新…', 'failed': '更新未完成，可稍后重试',
         }
         source = texts.get(status.state, '应用更新')
-        recovery_needs_attention = bool(self._pending) or self._recovery_error
-        if status.state in {'unconfigured', 'idle', 'current'} and (
-                not manual or recovery_needs_attention):
-            source = self._recovery_message or source
         if status.state == 'unconfigured' and status.message:
             source = status.message or source
-        text = self.window._language_manager.translate(source)
+        text = tr(source)
         if status.state in {'available', 'downloading'}:
             text = text.format(version=status.version)
         if status.state == 'downloading' and status.total > 0:
             text += f'  {status.received / 1048576:.1f} / {status.total / 1048576:.1f} MB'
-        if status.state == 'failed' or status.retry_action:
-            reason = self.window._language_manager.translate(status.message)
-            text = self.window._language_manager.translate('更新未完成')
+        failed = status.state == 'failed' or bool(status.retry_action)
+        if failed:
+            reason = tr(friendly_reason(status.message))
+            text = tr('更新未完成')
             if reason:
                 text += '\n' + reason
-        self.message.setText(text)
-        self.message.setToolTip(status.message or text)
-        action_text = {'available': '下载更新', 'ready': '重启并更新'}.get(status.state, '重新检查')
+        self._text = text
+        self._failed = failed
+        action_text = {'available': '下载更新', 'ready': '重启并更新',
+                       'downloading': '取消下载', 'failed': '重新检查'}.get(status.state, '检查应用更新')
         if status.retry_action:
             action_text = {'download': '重试下载', 'install': '重试安装', 'check': '重新检查'}[status.retry_action]
-        self.action.setText(self.window._language_manager.translate(action_text))
-        self.action.setVisible(status.state in {'available', 'ready', 'failed'})
-        self.progress.setVisible(status.state in {'downloading', 'verifying'})
-        self.progress.set_value(_download_percent(status))
-        self.cancel_button.setText(self.window._language_manager.translate('取消下载'))
-        self.cancel_button.setVisible(status.state == 'downloading')
-        self.restore_recovery.setText(self.window._language_manager.translate('恢复草稿'))
-        self.restore_recovery.setVisible(bool(self._pending))
-        self.export_recovery.setText(self.window._language_manager.translate('导出保留的工作区…'))
-        self.export_recovery.setVisible(bool(self._pending) or self._recovery_error)
+        self._action_text = action_text
+        self._action_role = 'primary' if status.state == 'ready' else 'secondary'
+        self._action_visible = status.state not in {'verifying', 'installing'}
+        self._action_enabled = status.state != 'checking'
         if status.state == 'current':
             self.reminders.clear_target('app', __version__)
         paused = self.reminders.is_snoozed('app', status.version)
@@ -264,18 +305,17 @@ class DesktopUpdateUi(QObject):
             self._reminder_timer.start()
         elif not reminder_waiting and self._reminder_timer.isActive():
             self._reminder_timer.stop()
-        self.snooze.setText(self.window._language_manager.translate('稍后提醒'))
-        self.snooze.setToolTip(self.window._language_manager.translate('同一版本 24 小时内不再主动提醒，仍可手动检查。'))
-        self.snooze.setVisible(status.state == 'available')
-        visible = force or manual or bool(self._recovery_message) or self._recovery_error
+        self._snooze_visible = status.state == 'available' and not paused
+        visible = force or manual
         visible = visible or status.state in {'downloading', 'verifying', 'ready', 'installing'}
-        visible = visible or (status.state == 'available' and not paused)
+        visible = visible or (status.state == 'available' and (not paused or manual or force))
         visible = visible or (status.state in {'failed', 'unconfigured'} and self._user_operation)
+        self._line_visible = visible
         notice = status.state in {'downloading', 'verifying', 'ready', 'installing'}
         notice = notice or (status.state == 'available' and (not paused or manual or force))
         detail = text
         if status.state == 'available':
-            detail += '\n' + self.window._language_manager.translate('进入更新页下载；准备完成后，由你决定何时重启。')
+            detail += '\n' + tr('进入更新页下载；准备完成后，由你决定何时重启。')
         if status.state == 'downloading' and status.total > 0:
             detail += f' {int(status.received * 100 / status.total)}%'
         navigation_progress = None
@@ -288,25 +328,201 @@ class DesktopUpdateUi(QObject):
             desktop=status.state if notice else '', detail=detail,
             progress=navigation_progress,
         )
-        # Background offers live in the navigation. Explicit results/progress
-        # and the settings detail view keep their existing controls.
-        self._footer_settings_only = status.state in {'available', 'ready'} and not (
-            force or manual or self._recovery_message or self._recovery_error)
-        self._footer_system_only = manual and status.state in {
-            'current', 'failed', 'unconfigured', 'custom', 'dev', 'unavailable', 'idle'
-        }
-        self._inline_message_text = text
-        self._inline_message_visible = visible
-        self._footer_replaced_on_system = visible and status.state in {
-            'checking', 'current', 'unconfigured', 'custom', 'dev', 'unavailable', 'idle'
-        }
-        self._footer_visible = visible
-        self._refresh_inline_status()
-        self._refresh_footer_location()
+        if status.state != 'ready':
+            self._ready_banner_closed = False
+        self._refresh_card()
+        self.refresh_location()
+        self._refresh_recovery_banner()
         if status.state == 'available' and paused and not manual and not force and self.updater is not None:
             # Release Sparkle's active offer so its scheduler can find later
             # versions. Windows cancel is a no-op at the available stage.
             self.updater.cancel()
+
+    # -- what the window shows -------------------------------------------------
+
+    @property
+    def text(self) -> str:
+        """The 电脑软件 card's status line (also when the card is not built)."""
+        return self._text
+
+    @property
+    def action_text(self) -> str:
+        """The card's corner pill, in the current language."""
+        return self.window._language_manager.translate(self._action_text)
+
+    def populate_card(self, *, message: QLabel, ring: ProgressRing | None = None,
+                      action: QPushButton | None = None, snooze: QPushButton | None = None,
+                      failed: StatusIcon | None = None) -> None:
+        """Fill the 设置 → 更新 "电脑软件" card's parts from the current status."""
+        tr = self.window._language_manager.translate
+        message.setText(self._text)
+        message.setToolTip(self._text)
+        # set_shown: the settings card fills these before they are in the window.
+        set_shown(message, self._line_visible)
+        if ring is not None:
+            ring.set_value(_download_percent(self.status))
+            set_shown(ring, self._line_visible and self.status.state in {'downloading', 'verifying'})
+        if failed is not None:
+            set_shown(failed, self._line_visible and self._failed)
+        if action is not None:
+            action.setText(tr(self._action_text))
+            set_shown(action, self._action_visible)
+            action.setEnabled(self._action_enabled)
+            # The settings card's pill is styled by wallRole (primary = the orange one, plain
+            # otherwise); other buttons go by role (: 重启并更新 stayed outlined).
+            key, value = 'role', self._action_role
+            if action.property('wallRole') is not None:
+                key, value = 'wallRole', 'primary' if self._action_role == 'primary' else 'plain'
+            if action.property(key) != value:
+                action.setProperty(key, value)
+                action.style().unpolish(action)
+                action.style().polish(action)
+        if snooze is not None:
+            snooze.setText(tr('稍后提醒'))
+            snooze.setToolTip(tr('同一版本 24 小时内不再主动提醒，仍可手动检查。'))
+            set_shown(snooze, self._snooze_visible)
+
+    def _refresh_card(self) -> None:
+        w = self.window
+        for message in w.findChildren(QLabel, CARD_MESSAGE):
+            card = message.parentWidget()
+            while card is not None and card.objectName() != CARD:
+                card = card.parentWidget()
+            card = card or message.parentWidget()
+            self.populate_card(
+                message=message,
+                ring=next(iter(card.findChildren(ProgressRing, CARD_PROGRESS)), None),
+                action=next(iter(card.findChildren(QPushButton, CARD_ACTION)), None),
+                snooze=next(iter(card.findChildren(QPushButton, CARD_SNOOZE)), None),
+                failed=next(iter(card.findChildren(StatusIcon, CARD_FAILED)), None),
+            )
+
+    def card_action(self) -> None:
+        """The card's corner pill: check, download, cancel, retry or restart."""
+        if self.updater is not None and self.status.state == 'downloading':
+            self.updater.cancel()
+        else:
+            self.activate()
+
+    def _on_updates_page(self) -> bool:
+        return (self.vm.page == 'settings'
+                and getattr(self.window, '_settings_section', '') in {'system', 'updates'})
+
+    def refresh_location(self, *_):
+        """准备好了: away from 设置 → 更新 a banner on the right says so."""
+        want = (self.status.state == 'ready' and not self.status.retry_action
+                and not self._ready_banner_closed
+                and not self._on_updates_page() and not self.restart_prepared)
+        banners = getattr(self.window, '_banners', None)
+        if banners is None:
+            return
+        self._refresh_launch_failed_banner()
+        if want and self._ready_banner is None:
+            banner = Banner('更新已准备好', state='wait', closable=True, key=READY_BANNER,
+                            object_name=READY_BANNER)
+            restart = banner.add_button('重启并更新', 'primary', object_name='restartDesktopUpdate')
+            restart.clicked.connect(self.activate)
+            banner.dismissed.connect(lambda b=banner: self._ready_banner_gone(b, closed=True))
+            self._ready_banner = banners.show(banner)
+        elif not want and self._ready_banner is not None:
+            banner, self._ready_banner = self._ready_banner, None
+            banner.dismiss()
+
+    def _refresh_launch_failed_banner(self) -> None:
+        """The updater did not start: say so wherever the user is, with 重试安装 and the website."""
+        banners = getattr(self.window, '_banners', None)
+        if banners is None:
+            return
+        failed = self.status.state == 'ready' and self.status.retry_action == 'install'
+        if not failed:
+            self._launch_failed_banner_closed = False
+        want = failed and not self._launch_failed_banner_closed
+        if want and self._launch_failed_banner is None:
+            banner = Banner('无法启动更新程序', state='error', closable=True, key=LAUNCH_FAILED_BANNER,
+                            object_name=LAUNCH_FAILED_BANNER)
+            retry = banner.add_button('重试安装', 'primary', object_name='retryDesktopUpdateInstall')
+            retry.clicked.connect(self.activate)
+            website = banner.add_button('官网下载', 'secondary', object_name='openDesktopUpdateWebsite')
+            website.clicked.connect(self.open_official_download_page)
+            banner.dismissed.connect(lambda b=banner: self._launch_failed_banner_gone(b))
+            self._launch_failed_banner = banners.show(banner)
+        elif not want and self._launch_failed_banner is not None:
+            banner, self._launch_failed_banner = self._launch_failed_banner, None
+            banner.dismiss()
+
+    def _launch_failed_banner_gone(self, banner) -> None:
+        if banner is self._launch_failed_banner:
+            # Closed by the user: stays closed until this failure is over (the card still says it).
+            self._launch_failed_banner = None
+            self._launch_failed_banner_closed = True
+
+    def open_official_download_page(self) -> None:
+        self._url_opener(QUrl(OFFICIAL_DOWNLOAD_PAGE))
+
+    def _report_unfinished_update(self) -> None:
+        """Windows: the last in-app update quit for a version that is not the one running now."""
+        try:
+            target = self._unfinished_update()
+        except Exception:
+            return
+        banners = getattr(self.window, '_banners', None)
+        if not target or banners is None:
+            return
+        banner = Banner('更新没有装上，请从官网下载安装', state='error', closable=True,
+                        key=UNFINISHED_BANNER, object_name=UNFINISHED_BANNER)
+        website = banner.add_button('官网下载', 'primary', object_name='openUnfinishedUpdateWebsite')
+        website.clicked.connect(self.open_official_download_page)
+        banners.show(banner)
+
+    def _ready_banner_gone(self, banner, *, closed: bool) -> None:
+        if banner is self._ready_banner:
+            self._ready_banner = None
+            self._ready_banner_closed = closed
+
+    def _refresh_recovery_banner(self) -> None:
+        """更新后留了草稿: a banner on the right that stays until it is dealt with."""
+        banners = getattr(self.window, '_banners', None)
+        if banners is None:
+            return
+        want = bool(self._pending) or self._recovery_error
+        if not want:
+            if self._recovery_banner is not None:
+                banner, self._recovery_banner = self._recovery_banner, None
+                banner.dismiss()
+            return
+        text = self._recovery_message or '已保留更新前的草稿；连接原设备后恢复。'
+        state = 'error' if self._recovery_error else 'wait'
+        banner = self._recovery_banner
+        if banner is not None and banner.text() == self.window._language_manager.translate(text):
+            return
+        banner = Banner(text, state=state, closable=True, key=RECOVERY_BANNER, object_name=RECOVERY_BANNER)
+        if self._pending:
+            restore = banner.add_button('恢复草稿', 'primary', object_name='restoreUpdateWorkspace')
+            restore.clicked.connect(self.restore_if_ready)
+        more = banner.add_button('···', 'secondary', object_name='updateWorkspaceMore')
+        more.setAccessibleName(self.window._language_manager.translate('更多'))
+        more.clicked.connect(lambda _checked=False, button=more: self._recovery_menu(button))
+        banner.dismissed.connect(lambda b=banner: self._recovery_banner_gone(b))
+        self._recovery_banner = banners.show(banner)
+
+    def _recovery_banner_gone(self, banner) -> None:
+        if banner is self._recovery_banner:
+            self._recovery_banner = None
+
+    def _recovery_menu(self, button: QPushButton) -> None:
+        menu = Menu(button)
+        export = menu.addAction(self.window._language_manager.translate('导出保留的工作区…'),
+                                self.export_saved_workspace)
+        export.setObjectName('exportUpdateWorkspace')
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def _show_done(self, text: str) -> None:
+        """恢复完: a green check that goes by itself ('s hold)."""
+        banners = getattr(self.window, '_banners', None)
+        if banners is not None:
+            banners.show(Banner(text, state='ok', closable=True, key=DONE_BANNER, object_name=DONE_BANNER,
+                                timeout_ms=tokens.AUTOSAVE_WRITTEN_HOLD_MS))
 
     def switch_to_official(self) -> bool:
         """Open the official installer page without changing this DIY session."""
@@ -402,31 +618,13 @@ class DesktopUpdateUi(QObject):
             message,
         )
 
-    def _refresh_footer_location(self, *_):
-        on_settings = self.vm.page == 'settings'
-        on_system = on_settings and getattr(self.window, '_settings_section', '') in {'system', 'updates'}
-        self.row.setVisible(
-            self._footer_visible
-            and (not self._footer_settings_only or on_settings)
-            and (not self._footer_system_only or on_system)
-            and not (on_system and self._footer_replaced_on_system)
-        )
-
     def populate_inline_status(self, label: QLabel) -> None:
-        label.setText(self._inline_message_text)
-        label.setToolTip(self.status.message or self._inline_message_text)
-        label.setVisible(self._inline_message_visible)
+        self.populate_card(message=label)
 
     def populate_inline_progress(self, ring: ProgressRing) -> None:
-        """The small ring beside the inline message in the Settings "电脑软件" tile."""
+        """The small ring beside the status line in the Settings "电脑软件" card."""
         ring.set_value(_download_percent(self.status))
-        ring.setVisible(self._inline_message_visible and self.status.state in {'downloading', 'verifying'})
-
-    def _refresh_inline_status(self) -> None:
-        for label in self.window.findChildren(QLabel, 'desktopUpdateInlineMessage'):
-            self.populate_inline_status(label)
-        for ring in self.window.findChildren(ProgressRing, 'desktopUpdateInlineProgress'):
-            self.populate_inline_progress(ring)
+        ring.setVisible(self._line_visible and self.status.state in {'downloading', 'verifying'})
 
     def snooze_update(self):
         if self.status.state != 'available':
@@ -454,7 +652,8 @@ class DesktopUpdateUi(QObject):
             self._pending = None
             self._disconnect_restore_signal()
             self._recovery_error = False
-            self._recovery_message = '工作区已导出；停止自动恢复，可以继续更新。'
+            self._recovery_message = ''
+            self._show_done('工作区已导出；停止自动恢复，可以继续更新。')
         self.show_status(self.status)
 
     def activate_navigation(self):
@@ -523,7 +722,7 @@ class DesktopUpdateUi(QObject):
             return '素材传输或读回尚未结束，请完成后再重启更新。'
         if vm.calibration.blocks_editing or vm.firmware_update.blocks_editing:
             return '设备维护尚未结束，请完成后再重启更新。'
-        if vm.write_transaction.blocks_editing or vm.write_transaction.state is ConfigTransactionState.UNKNOWN:
+        if vm.write_transaction.blocks_device_operations or vm.write_transaction.state is ConfigTransactionState.UNKNOWN:
             return '设备写入或对账尚未完成，请完成后再重启更新。'
         if vm.prompt_device.status.is_busy:
             return '提示词设备操作尚未结束，请完成后再重启更新。'
@@ -571,31 +770,83 @@ class DesktopUpdateUi(QObject):
         return state
 
     def prepare_restart(self):
-        self._footer_settings_only = False
-        self._footer_visible = True
         reason = self.blocked_reason()
         if reason:
-            self.message.setText(self.window._language_manager.translate(reason))
-            self.row.show()
+            self.explain_block(reason)
             return False
         if not self.window._confirm_discard_ble_names():
             return False
         reason = self.blocked_reason()
         if reason:
-            self.message.setText(self.window._language_manager.translate(reason))
-            self.row.show()
+            self.explain_block(reason)
             return False
         try:
-            self.store.save(self.vm.model.snapshot, self.vm.draft, self.capture_workspace())
+            workspace = self.capture_workspace()
+        except ValueError as exc:
+            self.explain_block(str(exc))
+            return False
+        try:
+            self.store.save(self.vm.model.snapshot, self.vm.draft, workspace)
         except (OSError, ValueError, TypeError) as exc:
-            self.message.setText(self.window._language_manager.translate(f'无法保留草稿，已取消重启：{exc}'))
-            self.row.show()
+            notice.notify(self.window, self.window._language_manager.translate('暂时不能重启更新'),
+                          self.window._language_manager.translate(f'无法保留草稿，已取消重启：{exc}'))
             return False
         self.restart_prepared = True
         self.vm.stop_lighting_preview(clear_candidate=True)
         # Actual shutdown belongs to closeEvent/aboutToQuit; installer launch may fail.
         self.window.setEnabled(False)
         return True
+
+    # -- 重启被拦下: say why, and offer the concrete next step ------------
+
+    _WAIT = '完成后自动重启'
+
+    def _block_step(self, reason: str):
+        """(main button, what it does) for a blocked restart."""
+        w, vm = self.window, self.vm
+        go_actions = lambda: vm.navigate('actions')   # noqa: E731
+        steps = {
+            '自定义动作正在运行，请完成或停止后再重启更新。': ('去自定义动作', go_actions),
+            '自定义动作即将试运行，请先取消试运行，再重启更新。': ('去取消试运行', go_actions),
+            '请先应用状态灯按键设置并确认读回，再重启更新。': ('去状态灯设置', lambda: w._select_settings_section('ai')),
+            '更新前的草稿尚未恢复，请先连接原设备处理保留的草稿。': ('恢复草稿', self.restore_if_ready),
+            '其他设备或旧配置仍有本地草稿，请先切回处理，再重启更新。': ('去 Mode 页', lambda: vm.navigate('overview')),
+            '设备维护尚未结束，请完成后再重启更新。': (
+                '去看看', lambda: w._navigate('firmware' if vm.firmware_update.blocks_editing else 'joystick')),
+            '素材裁剪尚未应用，请先完成或取消素材编辑，再重启更新。': (
+                '去完成素材编辑', lambda: w._select_settings_section('device')),
+            '请先完成当前快捷键输入，再重启更新。': ('去完成快捷键输入', lambda: vm.navigate('overview')),
+        }
+        if reason in steps:
+            return steps[reason]
+        # Saving, reading back or sending: it ends by itself, so restart when it has.
+        return (self._WAIT, self._wait_then_restart)
+
+    def explain_block(self, reason: str) -> None:
+        tr = self.window._language_manager.translate
+        label, step = self._block_step(reason)
+        choice = notice.choose(
+            self.window, tr('暂时不能重启更新'), tr(reason),
+            [('cancel', tr('取消')), ('go', tr(label))], default='go', escape='cancel',
+        )
+        if choice == 'go':
+            step()
+
+    def _wait_then_restart(self) -> None:
+        self._restart_wait_left = 240     # 2 minutes of 0.5 s looks
+        self._restart_wait.start()
+
+    def _restart_when_free(self) -> None:
+        self._restart_wait_left -= 1
+        if self.status.state != 'ready' and not self.status.retry_action == 'install':
+            self._restart_wait.stop()
+            return
+        if self.blocked_reason():
+            if self._restart_wait_left <= 0:
+                self._restart_wait.stop()
+            return
+        self._restart_wait.stop()
+        self.activate()
 
     def has_new_editor_input(self):
         w, draft = self.window, self.vm.draft
@@ -641,7 +892,7 @@ class DesktopUpdateUi(QObject):
         # Recovery must not replace edits entered after the new process opened.
         if self.has_new_editor_input():
             self._recovery_message = '当前有新输入，请先保存或取消，再恢复更新前的草稿。'
-            self.show_status(self.status)
+            self._refresh_recovery_banner()
             return
         if self._pending.get('device') is not None and self.vm.model.state not in {AppState.READY, AppState.READ_ONLY}:
             return
@@ -649,7 +900,7 @@ class DesktopUpdateUi(QObject):
         try:
             if not self.store.apply(self.vm, self._pending):
                 self._recovery_message = self.store.last_error or '连接原设备后恢复更新前的草稿。'
-                self.show_status(self.status)
+                self._refresh_recovery_banner()
                 return
             state = self._pending.get('workspace', {})
             w = self.window
@@ -678,16 +929,20 @@ class DesktopUpdateUi(QObject):
             self._pending = None
             self._disconnect_restore_signal()
             target_version = state.get('update_target_version')
+            # A green check that goes by itself; nothing is left behind (the old line
+            # stayed under every page). Whether it is on the device is the
+            # top capsule's job.
+            self._recovery_message = ''
             if target_version == __version__:
-                self._recovery_message = '更新完成，已恢复编辑现场；尚未写入设备。'
+                self._show_done('更新完成，已恢复编辑现场')
             elif target_version:
-                self._recovery_message = '仍在运行原版本，已恢复编辑现场；可重新尝试更新。'
+                self._show_done('仍在运行原版本，已恢复编辑现场；可重新尝试更新')
             else:
-                self._recovery_message = '已恢复更新前的本地草稿；尚未写入设备。'
-            self.show_status(self.status)
+                self._show_done('已恢复更新前的本地草稿')
+            self._refresh_recovery_banner()
         except (OSError, ValueError, TypeError) as exc:
             self._recovery_message = f'草稿保留在本地，暂无法恢复：{exc}'
-            self.show_status(self.status)
+            self._refresh_recovery_banner()
         finally:
             self._restoring = False
 

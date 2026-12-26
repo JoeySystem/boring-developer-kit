@@ -1,4 +1,4 @@
-"""Last confirmed device configuration, kept on this computer (SH-005).
+"""Last confirmed device configuration, kept on this computer (support case).
 
 Reading the full configuration over Bluetooth takes seconds: replies are
 indications, confirmed one packet at a time (about 4 KB/s), and each extra

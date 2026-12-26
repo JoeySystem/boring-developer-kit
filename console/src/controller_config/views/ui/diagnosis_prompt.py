@@ -12,11 +12,11 @@ the designer's choices (11-23, in the 自助诊断提示词 session):
            button each (乙 for the 分场景 question), plus 「其他问题」
   words    ui_text.json; en_US / ja_JP drafted by the Agent, not proofread
 
-The prompt body is the firmware owner's (internal support notes),
-section 一, kept verbatim in assets/self-help-diagnosis-prompt.md; copy it
-again when he bumps diag-vN). A chosen kind adds one line above it, in the
-prompt's own words for that kind, so the assistant skips that question.
-The prompt is Chinese only for now; English and Japanese screens copy it too.
+The prompt body is diag-v2-20261130 (internal support notes, section 一; design decision). Each language's
+text is kept verbatim in assets/self-help-diagnosis-prompt[.<lang>].md and the
+screen's language picks which one is copied; copy all three again when the
+version is bumped. A chosen kind adds one line above it, in that prompt's own
+words for the kind (looked up by its letter), so the assistant skips that question.
 """
 from __future__ import annotations
 
@@ -26,50 +26,87 @@ from importlib.resources import files
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from controller_config.i18n import set_translatable_text, translate_ui_text as tr
+from controller_config.i18n import (
+    SIMPLIFIED_CHINESE,
+    set_translatable_text,
+    translate_ui_text as tr,
+    ui_language,
+)
 from controller_config.style import tokens
 from controller_config.views.ui.button import Button
-from controller_config.views.ui.copy_diagnostics import PROMPT_PLACEHOLDER, fill_prompt
+from controller_config.views.ui.copy_diagnostics import (
+    PROMPT_PLACEHOLDER,
+    PROMPT_WITHOUT_CONSOLE_BY_LANGUAGE,
+    fill_prompt,
+)
 from controller_config.views.ui.dialog import MEDIUM, Dialog
 from controller_config.views.ui.step_number import StepNumber
 
-PROMPT_RESOURCE = "self-help-diagnosis-prompt.md"
+PROMPT_RESOURCES = {
+    "zh_CN": "self-help-diagnosis-prompt.md",
+    "en_US": "self-help-diagnosis-prompt.en_US.md",
+    "ja_JP": "self-help-diagnosis-prompt.ja_JP.md",
+}
 ENTRY_TEXT = "让 AI 帮忙查…"
 TITLE = "让你的 AI 先帮忙查"
 COPIED = "已复制，去贴给 AI 助手"
 
-# (key, button text, the prompt's own line for that kind; "" = let the assistant ask)
+# (key, button text, the letter of the prompt's own A～J kind; "" = let the assistant ask)
 KINDS: tuple[tuple[str, str, str], ...] = (
-    ("not-found", "电脑找不到设备", "A 电脑或 Console 找不到设备"),
-    ("bluetooth", "蓝牙连不上或经常断", "B 蓝牙连不上、连得慢、经常断"),
-    ("lamps", "状态灯不跟着 AI 变", "D 状态灯不跟着 AI 任务变，或按状态灯键不跳到对应对话"),
-    ("keys", "按键没反应", "E 按键或语音键没效果、发不出去"),
+    ("not-found", "电脑找不到设备", "A"),
+    ("bluetooth", "蓝牙连不上或经常断", "B"),
+    ("lamps", "状态灯不跟着 AI 变", "D"),
+    ("keys", "按键没反应", "E"),
     ("other", "其他问题", ""),
 )
-KIND_LINE = "我遇到的问题类型：{kind}"
+# The line above the prompt, in the prompt's language (v2 草稿「Console 自动填入的约定」).
+KIND_LINES = {
+    "zh_CN": "我遇到的问题类型：{kind}",
+    "en_US": "My problem type: {kind}",
+    "ja_JP": "問題の種類：{kind}",
+}
 
 STEP_PICK = "选最接近的一类，点一下就复制好了。Console 会自动附上诊断信息。"
 STEP_PASTE = "贴给你电脑上的 AI 助手（Codex、Claude Code、豆包等），回答它问你的几个问题。"
 STEP_REPORT = "它只看、不改任何设置，查完在桌面写一份报告。你看过，再决定要不要发给我们。"
 
 
-@lru_cache(maxsize=1)
-def prompt_body() -> str:
-    text = files("controller_config.assets").joinpath(PROMPT_RESOURCE).read_text(encoding="utf-8")
-    if PROMPT_PLACEHOLDER not in text:
-        raise ValueError(f"{PROMPT_RESOURCE} lost its {PROMPT_PLACEHOLDER} line")
+@lru_cache(maxsize=None)
+def prompt_body(language: str = SIMPLIFIED_CHINESE) -> str:
+    resource = PROMPT_RESOURCES.get(language, PROMPT_RESOURCES[SIMPLIFIED_CHINESE])
+    text = files("controller_config.assets").joinpath(resource).read_text(encoding="utf-8")
+    if sum(line.strip() == PROMPT_PLACEHOLDER for line in text.splitlines()) != 1:
+        raise ValueError(f"{resource} must hold its {PROMPT_PLACEHOLDER} line once")
     return text.rstrip("\n")
 
 
-def prompt_text(kind: str, block: str | None) -> str:
-    """The text one press copies: the kind line (if any), then the filled prompt."""
-    line = next((line for key, _label, line in KINDS if key == kind), None)
-    if line is None:
+def kind_line(letter: str, language: str = SIMPLIFIED_CHINESE) -> str:
+    """The prompt's own A～J line for `letter`, word for word ("" for no letter)."""
+    if not letter:
+        return ""
+    lines = [line.strip() for line in prompt_body(language).splitlines()
+             if line.strip().startswith(f"{letter} ")]
+    if not lines:
+        raise ValueError(f"The {language} prompt has no kind {letter}")
+    return lines[0]
+
+
+def prompt_text(kind: str, block: str | None, language: str | None = None) -> str:
+    """The text one press copies: the kind line (if any), then the filled prompt.
+
+    `language` defaults to the screen's; a language without its own text gets Chinese.
+    """
+    language = language or ui_language()
+    if language not in PROMPT_RESOURCES:
+        language = SIMPLIFIED_CHINESE
+    letter = next((letter for key, _label, letter in KINDS if key == kind), None)
+    if letter is None:
         raise ValueError(f"Unknown problem kind: {kind}")
-    body = fill_prompt(prompt_body(), block)
-    return f"{KIND_LINE.format(kind=line)}\n\n{body}" if line else body
+    body = fill_prompt(prompt_body(language), block, missing=PROMPT_WITHOUT_CONSOLE_BY_LANGUAGE[language])
+    line = kind_line(letter, language)
+    return f"{KIND_LINES[language].format(kind=line)}\n\n{body}" if line else body
 
 
 class DiagnosisPromptDialog(Dialog):
@@ -93,9 +130,9 @@ class DiagnosisPromptDialog(Dialog):
         kinds.setSpacing(tokens.DIAGNOSIS_KIND_GAP)
         for key, label, _line in KINDS:
             button = Button(label, "secondary", size="small", object_name=f"diagnosisKind_{key}")
-            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             button.clicked.connect(lambda _checked=False, key=key: self.copy(key))
-            kinds.addWidget(button)
+            # As wide as its text under the step's words, not a bar across the dialog.
+            kinds.addWidget(button, 0, Qt.AlignmentFlag.AlignLeft)
             self.buttons[key] = button
             self._labels[key] = label
         pick.addLayout(kinds)

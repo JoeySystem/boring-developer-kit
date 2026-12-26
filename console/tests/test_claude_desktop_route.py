@@ -412,7 +412,7 @@ def test_mode_page_explains_a_device_in_claude_code_mode(session):
     words = " ".join([*stage.words(), stage.bar.status_text.text()])
     # Console never names Claude Code mode (boring-P13); it only says how to leave it.
     assert "Claude Code" not in words
-    assert stage.bar.status_text.text() == "双击设备上的旋钮，切回普通模式"
+    assert stage.bar.status_text.text() == "双击设备上的旋钮，切回 BORING 模式"
 
 
 def test_mode_page_shows_no_note_outside_claude_code(session):

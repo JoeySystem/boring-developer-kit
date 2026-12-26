@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
@@ -85,38 +86,119 @@ def _powershell_literal(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def _launch_installer(installer: Path, directory: Path) -> None:
-    script = installer.parent / "apply-update.ps1"
+# The helper's first line writes this file; until it exists nothing has run.
+STARTED_MARKER = "update-started.txt"
+ERROR_FILE = "update-error.txt"
+# How long "重启并更新" waits for the helper to prove it started before giving up.
+LAUNCH_HANDSHAKE_SECONDS = 5.0
+OLD_PROCESS_WAIT_SECONDS = 120
+OFFICIAL_DOWNLOAD_PAGE = "https://boringconcept.com/guide/#download"
+LAUNCH_FAILED_MESSAGE = "无法启动更新程序。可以重试安装，或从官网下载安装包手动安装。"
+HELPER_FAILED_MESSAGE = "BORING Console 更新未完成。请从官网 boringconcept.com 下载安装包重新安装。"
+UNFINISHED_UPDATE_MESSAGE = "更新没有装上，请从官网下载安装"
+
+
+def _helper_creation_flags() -> int:
+    # DETACHED_PROCESS made Windows PowerShell 5.1 exit 0 without running one
+    # line of the script (0.3.2/0.3.3, reproduced). CREATE_NO_WINDOW still
+    # gives it a (hidden) console, so the script runs and no window flashes.
+    return subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+
+
+def _translated(source: str) -> str:
+    try:
+        from .i18n import translate_ui_text
+        return translate_ui_text(source)
+    except Exception:  # The helper still needs some message if the catalog is unreadable.
+        return source
+
+
+def _apply_update_script(installer: Path, directory: Path, original_process: int,
+                         wait_seconds: int = OLD_PROCESS_WAIT_SECONDS) -> str:
+    folder = installer.parent
     # Inno's argument parser needs explicit quotes inside ArgumentList for /DIR.
-    arguments = '/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /DIR="' + str(directory) + '" /LOG="' + str(installer.parent / "install.log") + '"'
-    script.write_text(
+    arguments = '/VERYSILENT /SUPPRESSMSGBOXES /SP- /NORESTART /NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /DIR="' + str(directory) + '" /LOG="' + str(folder / "install.log") + '"'
+    return (
+        # First line: prove to the waiting Console that the script really runs.
+        f"[System.IO.File]::WriteAllText({_powershell_literal(str(folder / STARTED_MARKER))}, [string]$PID)\n"
         "$ErrorActionPreference = 'Stop'\n"
-        f"$OriginalProcess = {os.getpid()}\n"
-        "$Deadline = (Get-Date).AddMinutes(2)\n"
-        "while (Get-Process -Id $OriginalProcess -ErrorAction SilentlyContinue) {\n"
-        "  if ((Get-Date) -gt $Deadline) { exit 2 }\n"
-        "  Start-Sleep -Milliseconds 250\n"
-        "}\n"
+        f"$OriginalProcess = {original_process}\n"
         "try {\n"
+        f"  $Deadline = (Get-Date).AddSeconds({int(wait_seconds)})\n"
+        "  while (Get-Process -Id $OriginalProcess -ErrorAction SilentlyContinue) {\n"
+        "    if ((Get-Date) -gt $Deadline) { throw ('BORING Console (process ' + $OriginalProcess + ') did not exit in time; installer not started') }\n"
+        "    Start-Sleep -Milliseconds 250\n"
+        "  }\n"
         f"  $Result = Start-Process -FilePath {_powershell_literal(str(installer))} -ArgumentList {_powershell_literal(arguments)} -Wait -PassThru\n"
         "  if ($Result.ExitCode -ne 0) { throw ('Installer exit code: ' + $Result.ExitCode) }\n"
         f"  Start-Process -FilePath {_powershell_literal(str(directory / 'BORING Console.exe'))} -WorkingDirectory {_powershell_literal(str(directory))}\n"
         "} catch {\n"
-        f"  $_ | Out-File -LiteralPath {_powershell_literal(str(installer.parent / 'update-error.txt'))}\n"
+        f"  $_ | Out-File -LiteralPath {_powershell_literal(str(folder / ERROR_FILE))}\n"
         "  Add-Type -AssemblyName System.Windows.Forms\n"
-        "  [System.Windows.Forms.MessageBox]::Show('BORING Console 更新未完成。请重新打开软件，或使用安装包重新安装。', 'BORING Console') | Out-Null\n"
+        f"  [System.Windows.Forms.MessageBox]::Show({_powershell_literal(_translated(HELPER_FAILED_MESSAGE))}, 'BORING Console') | Out-Null\n"
         "  exit 1\n"
         "}\n"
         "Set-Location -LiteralPath $env:TEMP\n"
-        f"Remove-Item -LiteralPath {_powershell_literal(str(installer.parent))} -Recurse -Force -ErrorAction SilentlyContinue\n",
-        encoding="utf-8-sig",
+        f"Remove-Item -LiteralPath {_powershell_literal(str(folder))} -Recurse -Force -ErrorAction SilentlyContinue\n"
     )
+
+
+def _launch_installer(installer: Path, directory: Path, *,
+                      wait_seconds: int = OLD_PROCESS_WAIT_SECONDS) -> subprocess.Popen:
+    """Start the helper that waits for this process to exit, then runs Inno Setup.
+
+    Returns the helper process; the caller waits for STARTED_MARKER before quitting.
+    """
+    script = installer.parent / "apply-update.ps1"
+    for leftover in (STARTED_MARKER, ERROR_FILE):
+        (installer.parent / leftover).unlink(missing_ok=True)
+    script.write_text(_apply_update_script(installer, directory, os.getpid(), wait_seconds), encoding="utf-8-sig")
     powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-    subprocess.Popen(
+    return subprocess.Popen(
         [str(powershell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-        cwd=str(installer.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        # Not the helper folder itself: a process cannot delete its own working directory
+        # (Set-Location in the script does not change it), so cleanup would leave it behind.
+        cwd=str(installer.parent.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=_helper_creation_flags(),
     )
+
+
+# -- did the last in-app update land? -------------------------------------------
+
+def _pending_update_path() -> Path:
+    from PySide6.QtCore import QStandardPaths
+    root = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppDataLocation)
+    return Path(root) / "windows-update-pending.json"
+
+
+def record_pending_update(target: str, path: Path | None = None) -> None:
+    """Remember, right before quitting for an update, which version should start next."""
+    path = path or _pending_update_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"target": target, "from": __version__}), encoding="utf-8")
+
+
+def take_unfinished_update(current: str = __version__, path: Path | None = None) -> str:
+    """The version an in-app update was meant to install but did not, or "".
+
+    The record is consumed either way: it speaks once, on the first start after.
+    """
+    path = path or _pending_update_path()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError):
+        payload = {}
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    target = payload.get("target") if isinstance(payload, dict) else None
+    try:
+        return target if _version(current) < _version(target) else ""
+    except (TypeError, ValueError):
+        return ""
 
 
 class WindowsDesktopUpdater(QObject):
@@ -147,6 +229,11 @@ class WindowsDesktopUpdater(QObject):
             )) * 1000
         )
         self._periodic.timeout.connect(self.check)
+        self._helper = None
+        self._handshake_deadline = 0.0
+        self._handshake = QTimer(self)
+        self._handshake.setInterval(100)
+        self._handshake.timeout.connect(self._helper_started)
         self._closed = False
 
     def _set(self, state: str, message: str = "", received: int = 0, total: int = 0, *, retry_action: str = ""):
@@ -281,12 +368,43 @@ class WindowsDesktopUpdater(QObject):
         try:
             if not self.prepare_restart():
                 return
-            _launch_installer(self._installer, directory)
+            self._helper = _launch_installer(self._installer, directory)
         except Exception as error:
             self._set("ready", f"无法启动更新程序：{error}", retry_action="install")
             return
         self._set("installing")
-        self.quit_requested.emit()
+        # Quit only once the helper proves it runs (0.3.3 quit after a helper
+        # that never ran, and the user came back to the old version).
+        self._handshake_deadline = time.monotonic() + LAUNCH_HANDSHAKE_SECONDS
+        self._handshake.start()
+        self._helper_started()
+
+    def _helper_started(self):
+        if self._installer is None or self._helper is None:
+            self._handshake.stop()
+            return
+        if (self._installer.parent / STARTED_MARKER).exists():
+            self._handshake.stop()
+            self._helper = None
+            try:
+                record_pending_update(self._release["version"])
+            except OSError:
+                # Without the record the next start cannot warn; the update itself still runs.
+                pass
+            self.quit_requested.emit()
+            return
+        exited = self._helper.poll() is not None
+        if not exited and time.monotonic() < self._handshake_deadline:
+            return
+        self._handshake.stop()
+        helper, self._helper = self._helper, None
+        if not exited:
+            try:
+                # A helper that starts late must not install over a Console that stayed open.
+                helper.kill()
+            except OSError:
+                pass
+        self._set("ready", LAUNCH_FAILED_MESSAGE, retry_action="install")
 
     def retry(self):
         action = self.status.retry_action
@@ -331,6 +449,7 @@ class WindowsDesktopUpdater(QObject):
         self._closed = True
         self._periodic.stop()
         self._poll.stop()
+        self._handshake.stop()
         self._abort()
         self._pool.shutdown(wait=True)
         if self.status.state != "installing":

@@ -1,13 +1,15 @@
 """The Mode page, batch 1 (Mode页 定稿 v1, the designer 11-19, 单 design ticket)."""
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QHelpEvent, QImage, QRegion
 from PySide6.QtWidgets import QLineEdit, QWidget
 
+from controller_config.views.ui.menu import Menu
 from controller_config.style import tokens
 from controller_config.views.mode_page import (
     BarState, BatteryIcon, KnobRow, ModeBottomBar, ModeStage, StageState, StageText,
 )
-from controller_config.views.ui.mode_device import ModeDeviceView, _fit_label
+from controller_config.views.ui import mode_device
+from controller_config.views.ui.mode_device import ModeDeviceView
 from test_session_recovery import session  # noqa: F401
 
 
@@ -68,7 +70,7 @@ def test_without_a_device_there_is_no_word_no_floor_and_no_battery(qtbot):
     stage.resize(tokens.MODE_BASE_WIDTH, tokens.MODE_BASE_HEIGHT)
     stage.show()
     from controller_config.digital_font import layout_text
-    word = layout_text("NORMAL", scale=tokens.MODE_WORD_SCALE)   # font-independent area
+    word = layout_text("BORING", scale=tokens.MODE_WORD_SCALE)   # font-independent area
 
     def word_ink():
         image = QImage(stage.size(), QImage.Format.Format_ARGB32)
@@ -135,11 +137,34 @@ def test_device_labels_status_colours_and_every_control_can_be_chosen(qtbot):
     assert view.selected() is None   # the knob and joystick have no ring yet
 
 
-def test_key_labels_fit_without_breaking_a_word():
-    assert _fit_label("新建任务", 30, 11)[0] == "新建\n任务"
-    shown, font = _fit_label("Approve", 40, 11)
-    assert "\n" not in shown and font.pixelSize() < 11
-    assert _fit_label("Agent 1", 20, 11)[0] == "Agent\n1"
+def test_nothing_is_written_on_the_keys_but_the_tooltip_says_what_they_do(qtbot, monkeypatch):
+    # No function name on any cap, the page or the
+    # 全部方案 thumbnails alike; resting the pointer on a key still says what it does.
+    names = {f"key.{n}": f"Agent {n}" if n <= 6 else "Approve" for n in range(1, 13)}
+    views = []
+    for side in (363, 160):                      # the page and a 全部方案 thumbnail
+        for labels in ({}, names):
+            view = ModeDeviceView()
+            qtbot.addWidget(view)
+            view.resize(side, side)
+            view.set_labels(labels, unset={"key.12"})
+            views.append(view)
+        plain, named = (_render(view) for view in views[-2:])
+        assert plain == named
+    view = views[1]
+    assert view.labels() == names and view.unset() == {"key.12"}
+    shown = []
+    monkeypatch.setattr(mode_device.QToolTip, "showText", lambda _pos, text, *_args: shown.append(text))
+    point = view.key_rect("key.9").center().toPoint()
+    view.event(QHelpEvent(QEvent.Type.ToolTip, point, view.mapToGlobal(point)))
+    assert shown == ["Approve"]
+
+
+def _render(widget) -> QImage:
+    image = QImage(widget.size(), QImage.Format.Format_ARGB32)
+    image.fill(0)
+    widget.render(image, renderFlags=QWidget.RenderFlag.DrawChildren)
+    return image
 
 
 # -- the bottom bar -----------------------------------------------------------------------
@@ -156,42 +181,42 @@ def test_bar_says_one_thing_on_the_right(qtbot):
     bar = _bar(qtbot, BarState(profile_name="Default", profile_active=True, right="synced"))
     assert bar.profile.isVisible() and bar.ble.isVisible()
     assert bar.status_text.text() == "已和设备同步"
-    assert not bar.save.isVisible() and not bar.enable.isVisible() and not bar.discard.isVisible()
+    assert not bar.enable.isVisible() and not bar.discard.isVisible()
+    assert not hasattr(bar, "save")   # no 保存到设备: written by itself
 
     bar.set_state(BarState(profile_name="Figma", right="enable", can_save=True))
     assert bar.enable.isVisible() and bar.enable.isEnabled() and not bar.status_text.isVisible()
 
-    bar.set_state(BarState(profile_name="Default", right="pending", count=3, can_save=True))
-    assert bar.pending.isVisible() and "3" in bar.pending.text() and bar.save.isVisible()
+    bar.set_state(BarState(profile_name="Default", right="pending", text="改完会自动写入设备"))
+    assert bar.status_text.text() == "改完会自动写入设备" and not bar.enable.isVisible()
 
     bar.set_state(BarState(profile_name="Default", right="offline", ble_button=True))
-    assert bar.ble_text.isVisible() and bar.status_text.text() == "没连上设备" and not bar.save.isVisible()
+    assert bar.ble_text.isVisible() and bar.status_text.text() == "没连上设备"
 
-    bar.set_state(BarState(profile_name="Default", right="failed", text="没保存上，可以再试一次", can_save=True))
-    assert bar.save.isVisible() and bar.save.text() == "再试一次"   # one click to retry
+    bar.set_state(BarState(profile_name="Default", right="writing", text="正在写入设备"))
+    assert bar.status_text.text() == "正在写入设备"
+    assert bar.profile.isEnabled() and bar.ble.isEnabled()   # writing never dims the bar
 
-    bar.set_state(BarState(profile_name="Figma", right="enable", count=2, can_save=True))
-    assert bar.enable.isVisible() and bar.pending.isVisible() and not bar.save.isVisible()
+    bar.set_state(BarState(profile_name="Default", right="failed", text="没保存上"))
+    assert bar.status_text.text() == "没保存上"   # 重试 is on the banner
 
 
 def test_bar_while_a_key_is_being_changed(qtbot):
-    bar = _bar(qtbot, BarState(profile_name="Default", editing_key=True, right="pending", can_save=True))
-    assert bar.discard.isVisible() and bar.save.isVisible()
+    bar = _bar(qtbot, BarState(profile_name="Default", editing_key=True, right="pending",
+                               text="改完会自动写入设备"))
+    assert bar.discard.isVisible()
     assert not bar.profile.isVisible() and not bar.ble.isVisible()
-    assert bar.edit_text.isVisible() and not bar.status_text.isVisible()
+    assert bar.edit_text.isVisible() and bar.status_text.text() == "改完会自动写入设备"
     clicked = []
     bar.discard_clicked.connect(lambda: clicked.append("discard"))
-    bar.save_clicked.connect(lambda: clicked.append("save"))
     bar.discard.click()
-    bar.save.click()
-    assert clicked == ["discard", "save"]
+    assert clicked == ["discard"]
 
 
 def test_bar_offline_while_a_key_is_changed_says_why_it_cannot_save(qtbot):
-    bar = _bar(qtbot, BarState(editing_key=True, right="offline", text="没连上设备，连上以后再保存"))
+    bar = _bar(qtbot, BarState(editing_key=True, right="offline", text="没连上设备，连上以后自动写入"))
     assert bar.edit_text.isVisible() and bar.discard.isVisible()
-    assert bar.status_text.isVisible() and bar.status_text.text() == "没连上设备，连上以后再保存"
-    assert not bar.save.isVisible()
+    assert bar.status_text.isVisible() and bar.status_text.text() == "没连上设备，连上以后自动写入"
 
 
 def test_bar_hides_bluetooth_when_the_device_has_no_computers_to_manage(qtbot):
@@ -213,7 +238,7 @@ def test_home_is_the_stage_with_one_screen_per_set_and_codex_last(session, qtbot
     assert screens[-1] == ("codex", None)
     assert all(kind == "normal" for kind, _ in screens[:-1])
     assert stage.state().screens == len(screens)
-    assert stage.state().word == "NORMAL"
+    assert stage.state().word == "BORING"
     assert stage.bar.state().profile_name
     window._show_mode_screen(len(screens) - 1)
     stage = _stage(window)
@@ -230,7 +255,7 @@ def test_choosing_a_key_opens_the_card_and_the_bar_follows_typing(session, qtbot
     card = stage.card()
     assert card is not None and card.objectName() == "mappingEditorCard"
     assert card.findChild(QLineEdit, "mappingShortNameEditor") is not None
-    assert card.findChild(type(stage.bar.save), "modeCardOtherActions") is not None
+    assert card.findChild(type(stage.bar.enable), "modeCardOtherActions") is not None
     name = card.findChild(QLineEdit, "mappingShortNameEditor")
     name.setText("命令面板")
     assert stage.bar.state().editing_key is True
@@ -378,8 +403,8 @@ def test_a_status_light_key_rings_all_six_and_saves_through_the_bar(qtbot, contr
     stage = _stage(window)
     assert stage.device.ringed() == set(MATRIX12_AGENT_STATUS_KEYS)
     card = stage.card()
-    assert card.findChild(type(stage.bar.save), "normalAgentApply").isHidden()   # merged into the bar
-    segments = [b for b in card.findChildren(type(stage.bar.save), "modeCardPurpose") if b.property("behavior")]
+    assert card.findChild(type(stage.bar.enable), "normalAgentApply").isHidden()   # applied by itself (autosave)
+    segments = [b for b in card.findChildren(type(stage.bar.enable), "modeCardPurpose") if b.property("behavior")]
     assert [b.property("behavior") for b in segments] == ["open_conversation", "status_only"]
     vm.shutdown()
 
@@ -393,11 +418,11 @@ def _menu_actions(window, monkeypatch, open_menu):
     import controller_config.views.main_window as main_window_module
     shown = []
 
-    class RecordingMenu(QMenu):   # PySide6 ignores QMenu.exec patched on the class itself
+    class RecordingMenu(Menu):   # PySide6 ignores Menu.exec patched on the class itself
         def exec(self, *_args, **_kwargs):  # noqa: A003 - Qt's name
             shown.append(self)
 
-    monkeypatch.setattr(main_window_module, "QMenu", RecordingMenu)
+    monkeypatch.setattr(main_window_module, "Menu", RecordingMenu)
     open_menu()
     assert shown, "no menu opened"
     return {action.objectName(): action for action in shown[-1].findChildren(QAction) if action.objectName()}
@@ -410,7 +435,7 @@ def test_the_set_name_opens_all_screens_and_a_click_goes_into_one(session, qtbot
     stage.bar.profile.click()
     assert stage.overview_shown()
     names = [card.screen.name for card in stage.overview.cards if card.screen is not None]
-    assert names[-1] == "Codex" and len(names) == len(window._mode_screens())
+    assert names[-1] == "Codex 模式" and len(names) == len(window._mode_screens())
     codex = next(card for card in stage.overview.cards if card.screen is not None and card.screen.codex)
     assert codex.more is None and codex.enable is None   # Codex: fixed keys, no menu
     qtbot.mouseClick(codex, Qt.MouseButton.LeftButton)
@@ -719,3 +744,55 @@ def test_a_slow_frame_does_not_keep_a_hand_drag_from_counting_as_one(qtbot, monk
     clock.sleep(0.03)
     window.resize(1040, 577)                       # the next size, 30 ms after that frame
     assert stage.resizing()
+
+
+def test_page_change_into_an_open_overview_slides_only_what_it_shows(session, qtbot):  # noqa: F811
+    # (0.3.0): back on Mode with 全部方案 still open, the change slid the device,
+    # AI 额度 and the set's bar in over the cards: a ghost of the page under it.
+    from controller_config.views.mode_page import ModeOverview
+    window, vm, *_ = session
+    window.resize(1240, 800)
+    window.show()
+    qtbot.waitExposed(window)
+    window._navigate("overview")
+    _stage(window).bar.profile.click()
+    window._navigate("prompts")
+    window._navigate("overview")
+    stage = _stage(window)
+    assert stage.overview_shown()
+    blocks, _riders = window._page_arrival_blocks(window._content)
+    overview = stage.findChild(ModeOverview)
+    assert blocks and all(overview.isAncestorOf(block) for block in blocks)
+    assert {card for card in overview.cards} <= set(blocks)
+    assert overview.bar in blocks
+    # Without 全部方案 the page's own pieces come in as before.
+    window._mode_show_overview(False)
+    names = {block.objectName() for block in window._page_arrival_blocks(window._content)[0]}
+    assert {"modeQuota", "modeDevice", "modeBottomBar"} <= names
+
+
+def test_all_screens_has_no_dark_square_and_hides_what_it_covers(session, qtbot):  # noqa: F811
+    # design ticket: 全部方案 used to fill the stage with MODE_BACKGROUND, a hard-edged
+    # dark square on the window's glass. Now it paints nothing of its own; the parts of
+    # the page it covers are hidden while it is open and come back when it closes.
+    window, vm, *_ = session
+    vm.navigate("overview")
+    stage = _stage(window)
+    before = {part: part.isVisible() for part in stage.covered_parts()}
+    assert before[stage.device] and before[stage.bar]
+    window._mode_show_overview(True)
+    stage = _stage(window)
+    assert stage.overview_shown()
+    assert not any(part.isVisible() for part in stage.covered_parts())
+    marker = QColor(255, 0, 255)       # whatever it paints would cover this
+    picture = QImage(stage.overview.size(), QImage.Format.Format_RGB32)
+    picture.fill(marker)
+    stage.overview.render(picture, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    for x, y in ((1, 1), (picture.width() - 2, 1), (1, picture.height() - 2)):
+        assert QColor(picture.pixel(x, y)) == marker   # the corners: no fill, no hard edge
+    stage.set_card(None)              # something on the page changes while it is open
+    assert not stage.card_host.isVisible() and not stage.device.isVisible()
+    window._mode_show_overview(False)
+    stage = _stage(window)
+    assert stage.device.isVisible() and stage.bar.isVisible() and stage.quota.isVisible()
+    assert not stage.card_host.isVisible()

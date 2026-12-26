@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QToolButton, QWidget
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from controller_config.automation import AutomationStore
 from controller_config.transport.demo import DemoGateway
@@ -47,7 +47,7 @@ def test_codex_workflow_guide_is_instructional_and_preserves_proposal_review(qtb
     assert len(extensions.findChildren(QPushButton, "copyExtensionDevelopmentPrompt")) == 1
     for name in ("extensionToggle", "extensionBindAction", "extensionApproveProposal", "extensionRejectProposal"):
         assert extensions.findChild(QPushButton, name) is not None
-    disclosure = extensions.findChild(QToolButton, "extensionProposalDisclosure")
+    disclosure = extensions.findChild(QPushButton, "extensionProposalDisclosure")
     contents = extensions.findChild(QWidget, "extensionProposalContents")
     assert contents.isHidden()
     disclosure.click()
