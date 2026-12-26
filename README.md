@@ -6,15 +6,15 @@
 
 **固件源码已公开：[编译入口](firmware/README.md) · [DIY 可改、慎改与禁止改动范围](firmware/DIY-GUIDE.md) · [维护包格式与导入条件](firmware/PACKAGE-FORMAT.md)。USB、认证、更新、启动、分区、电源和存储底层坚决不要改。只有设备仍可正常连接、认证和更新时，才具备控制台恢复官方固件的前提。**
 
-**公开源码已同步：控制台 0.3.0、Power V2 固件 20261123.01、SDK 1.1.0 / API 1.1。**
+**公开源码已同步：控制台 0.3.5、Power V2 固件 20261123.01、SDK 1.1.0 / API 1.1。**
 
-- **下载源码开发包：**[v0.1.0-preview.11](https://github.com/JoeySystem/boring-developer-kit/releases/tag/v0.1.0-preview.11)，含控制台、固件、SDK、四个扩展示例和协议资料。
+- **下载源码开发包：**[v0.1.0-preview.11](https://github.com/JoeySystem/boring-developer-kit/releases/tag/v0.1.0-preview.11)，含控制台 0.3.0 时的源码、固件、SDK、四个扩展示例和协议资料。控制台 0.3.5 的社区源码目前只在仓库 main 上，可用 **Code → Download ZIP** 或 `git clone` 取得。
 - **官方安装包：**[Mac 版 Console 0.3.3（macOS Apple Silicon）](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.3) · [Windows 版 Console 0.3.5（Windows x64）](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.5)，已装旧版的电脑会在软件内收到更新，但 Windows 上还在 0.3.2、0.3.3 的要下载 0.3.5 手动安装一次，设置和方案保留；说明见[安装说明](docs/install-console.md)。开发者套件不再附安装包。
 - **固件：**公开源码对应[官方签名固件 20261123.01](docs/official-firmware-20261123.01.md)（样机权威包，sample-verified，已上官网更新源 sample 渠道）；[20261012.01](docs/official-firmware-20261012.01.md) 与 [20260916.01](docs/official-firmware-20260916.01.md) 历史维护包保留在原 Release。
 
-社区构建使用独立设置、系统字体和简化设备示意，不附内部品牌模型或演示动画，也不订阅官方自动更新。原创内容采用 **PolyForm Noncommercial 1.0.0**，商业复用需另行授权。
+社区构建使用独立设置、系统字体和简化设备示意，不附内部品牌模型或演示动画，不含豆包和 WorkBuddy 状态灯联动，也不订阅官方自动更新。原创内容采用 **PolyForm Noncommercial 1.0.0**，商业复用需另行授权。
 
-[开始使用](START-HERE.md) · [源码说明](docs/console-source.md) · [本次验证](docs/verification-sync-20261124.md) · [许可](LICENSING.md)
+[开始使用](START-HERE.md) · [源码说明](docs/console-source.md) · [本次验证](docs/verification-sync-20261226.md) · [许可](LICENSING.md)
 
 <p align="center">
   <img src="docs/images/boring-mist-product.png" alt="BORING MIST 产品实拍：金属外壳、彩色背光按键、圆形屏幕、旋钮和摇杆" width="420">

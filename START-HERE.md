@@ -12,7 +12,7 @@
 
 下载并解压 [preview.11 源码开发包](https://github.com/JoeySystem/boring-developer-kit/releases/tag/v0.1.0-preview.11)，按 [console/README.md](console/README.md) 安装 Python 依赖，运行 `python -m controller_config --demo ready`。请保留开发包完整目录，特别是 `protocol/` 和 `sdk/`。
 
-社区源码对应 Console 0.3.0，使用独立设置、系统字体和简化设备示意，不附官方品牌动画、连接动画、产品模型或豆包联动。源码运行不需要生产凭据，不加入官方软件更新渠道。
+仓库 main 上的社区源码对应 Console 0.3.5（preview.11 开发包里是 0.3.0），使用独立设置、系统字体和简化设备示意，不附官方品牌动画、连接动画、产品模型，也不含豆包和 WorkBuddy 状态灯联动。源码运行不需要生产凭据，不加入官方软件更新渠道。
 
 ## 编写扩展
 
