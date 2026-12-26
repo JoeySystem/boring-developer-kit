@@ -48,7 +48,7 @@ SDK/API 1.1 增加电脑端任务事件，兼容 1.0 提示词槽位、绑定动
 
 ## 下载与维护
 
-源码开发包、SDK 和扩展在 [preview.11 Release](https://github.com/JoeySystem/boring-developer-kit/releases/tag/v0.1.0-preview.11)；官方签名固件 20261123.01 与完整固件包在[固件 Release](https://github.com/JoeySystem/boring-developer-kit/releases/tag/firmware-20261123.01)；固件更新与校准工具在[工具 Release](https://github.com/JoeySystem/boring-developer-kit/releases/tag/mist-recovery-20261123.01)；Console 安装包在 [console-v0.3.0](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.0)。历史版本保留在原有 Release。GitHub 的 **Code → Download ZIP** 是仓库源码快照，不可直接当固件维护包导入。
+源码开发包、SDK 和扩展在 [preview.11 Release](https://github.com/JoeySystem/boring-developer-kit/releases/tag/v0.1.0-preview.11)；官方签名固件 20261123.01 与完整固件包在[固件 Release](https://github.com/JoeySystem/boring-developer-kit/releases/tag/firmware-20261123.01)；固件更新与校准工具在[工具 Release](https://github.com/JoeySystem/boring-developer-kit/releases/tag/mist-recovery-20261123.01)；Console 安装包：[Mac 版 0.3.3](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.3)、[Windows 版 0.3.5](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.5)。历史版本保留在原有 Release。GitHub 的 **Code → Download ZIP** 是仓库源码快照，不可直接当固件维护包导入。
 
 包括本轮控制台代码在内的原创内容采用 **PolyForm Noncommercial 1.0.0**，商业复用另行书面授权。保留 NOTICE 与第三方许可，具体范围见 [LICENSING](LICENSING.md)。
 
