@@ -1,13 +1,15 @@
 # Console 安装包下载
 
-当前官方版本 **0.3.0**，安装包在 GitHub Release [console-v0.3.0](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.0)：
+当前官方版本：**Mac 版 0.3.3**（[console-v0.3.3](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.3)）、**Windows 版 0.3.5**（[console-v0.3.5](https://github.com/JoeySystem/boring-developer-kit/releases/tag/console-v0.3.5)）。直接下载：
 
-- [macOS Apple Silicon DMG](https://github.com/JoeySystem/boring-developer-kit/releases/download/console-v0.3.0/BORING-Console-0.3.0-macOS-arm64.dmg)：M 系列芯片，macOS 13 及以上，不适用于 Intel Mac。
-- [Windows 64 位安装包 EXE](https://github.com/JoeySystem/boring-developer-kit/releases/download/console-v0.3.0/BORING-Console-0.3.0-Windows-x86_64-Setup.exe)：Windows 10 1809 及以上或 Windows 11，仅 x64。
+- [macOS Apple Silicon DMG（0.3.3）](https://github.com/JoeySystem/boring-developer-kit/releases/download/console-v0.3.3/BORING-Console-0.3.3-macOS-arm64.dmg)：M 系列芯片，macOS 13 及以上，不适用于 Intel Mac。
+- [Windows 64 位安装包 EXE（0.3.5）](https://github.com/JoeySystem/boring-developer-kit/releases/download/console-v0.3.5/BORING-Console-0.3.5-Windows-x86_64-Setup.exe)：Windows 10 1809 及以上或 Windows 11，仅 x64。
 
-已装 0.2.x 的电脑会在软件内收到 0.3.0 更新。配套固件为 20261123.01（20261118.01 也可用），固件更新需要 USB 数据线。
+已装旧版的电脑会在软件内收到更新；但 **Windows 上还在 0.3.2、0.3.3 的，要下载 0.3.5 手动安装一次**，直接覆盖安装，不需要先卸载，设置和方案保留。Mac 从 0.3.0 升级后，辅助功能权限要重新给一次（系统设置 → 隐私与安全性 → 辅助功能）。
 
-这是官方安装版，与本仓库社区构建分别交付。Mac 包为自签名、未经 Apple 公证，首次打开被拦时到“系统设置 → 隐私与安全性”点“仍要打开”；Windows 安装包没有代码签名，SmartScreen 提示时点“更多信息 → 仍要运行”。已知限制见 Release 说明。
+配套固件为 20261123.01，固件更新需要 USB 数据线。
+
+这是官方安装版，与本仓库社区构建分别交付。Mac 包已签名并经 Apple 公证，首次打开只弹系统的正常确认框；Windows 安装包没有代码签名，SmartScreen 提示时点“更多信息 → 仍要运行”。已知限制见 Release 说明。
 
 下面保留 0.1.13 的历史安装记录，仅供查阅。
 
